@@ -235,6 +235,42 @@ class Projekt:
             versatz += b - a
         return None
 
+    def ausgabe_zu_master(self, frame):
+        """Frame im fertigen Video → Master-Frame (am Ende begrenzt)."""
+        bereiche = self.behaltene_bereiche()
+        if not bereiche:
+            return self.anfang
+        for a, b in bereiche:
+            if frame < b - a:
+                return a + max(0, frame)
+            frame -= b - a
+        return bereiche[-1][1] - 1
+
+    def helligkeit_bei(self, frame):
+        """Bildhelligkeit 0…1 durch Schwarzblenden am Master-Frame – dieselben
+        Fenster wie im Kdenlive-Export (Anfang, Ende, Auslassungen mit Schwarz)."""
+        o = self.master_zu_ausgabe(frame)
+        if o is None:
+            return 0.0
+        s = max(1, int(round(self.schwarz_blende * self.fps)))
+        gesamt = self.ausgabe_frames()
+        wert = 1.0
+        if self.anfang_schwarz and o < s:
+            wert = min(wert, o / s)
+        if self.ende_schwarz and o >= gesamt - s:
+            wert = min(wert, (gesamt - o) / s)
+        for a in self.auslassungen:
+            if not a.schwarz:
+                continue
+            g = self.master_zu_ausgabe(a.bis)
+            if g is None:
+                continue
+            if g - s <= o < g:
+                wert = min(wert, (g - o) / s)
+            elif g <= o < g + s:
+                wert = min(wert, (o - g) / s)
+        return max(0.0, wert)
+
     def ausgelassen(self, frame):
         return self.master_zu_ausgabe(frame) is None
 

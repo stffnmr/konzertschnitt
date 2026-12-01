@@ -3,6 +3,10 @@
 Gespielt wird nur der Mosaik-Proxy. Die Programmansicht (aktive Kamera
 bildfüllend) entsteht durch Zoom und Verschieben derselben Datei – das
 kostet keine zusätzliche Dekodierung und kann nicht asynchron werden.
+
+Für die Schnittvorschau wird statt der Datei eine mpv-Schnittliste (EDL)
+der behaltenen Bereiche geladen: mpv spielt das fertige Video dann lückenlos,
+und die Abspielzeit ist die Zeit im fertigen Video.
 """
 
 import locale
@@ -29,6 +33,8 @@ class Player(QWidget):
         self.aktiv = 0
         self.programm = False
         self.hinweis = ""
+        self.sauber = False       # Schnittvorschau: keine Beschriftung
+        self.dunkel = 0.0         # 0 = Bild, 1 = schwarz (Schwarzblenden, Lücken)
 
     def _mpv(self):
         if self.mpv is None:
@@ -40,12 +46,19 @@ class Player(QWidget):
                                osd_level=0, idle=True, vo="gpu,x11")
         return self.mpv
 
-    def laden(self, pfad, fps, namen):
+    def laden(self, pfad, fps, namen, bereiche=None, start=0):
+        """Proxy laden; mit ``bereiche`` (Liste (von, bis) in Frames) nur diese
+        Stücke hintereinander. ``start`` in Frames der geladenen Zeitbasis."""
         self.fps = float(fps)
         self.namen = list(namen)
         m = self._mpv()
-        m.play(str(pfad))
+        quelle = str(pfad)
+        if bereiche:
+            quelle = "edl://" + ";".join(
+                f"%{len(quelle.encode())}%{quelle},{a / self.fps:.6f},{(b - a) / self.fps:.6f}" for a, b in bereiche)
         m.pause = True
+        m.loadfile(quelle, start=f"{max(0, start) / self.fps + 0.001:.6f}")
+        self._letzte = None
 
     def schliessen(self):
         if self.mpv:
@@ -66,7 +79,10 @@ class Player(QWidget):
 
     def springen(self, frame):
         if self.geladen:
-            self.mpv.seek(max(0, frame) / self.fps + 0.001, reference="absolute", precision="exact")
+            try:
+                self.mpv.seek(max(0, frame) / self.fps + 0.001, reference="absolute", precision="exact")
+            except SystemError:
+                pass        # Datei lädt noch
 
     def schritt(self, n):
         if not self.geladen:
@@ -93,15 +109,18 @@ class Player(QWidget):
 
     # ---------- Ansicht ----------
 
-    def ansicht(self, aktiv, programm=None, hinweis=""):
-        """Aktive Kamera hervorheben bzw. (Programmansicht) bildfüllend zeigen."""
+    def ansicht(self, aktiv, programm=None, hinweis="", sauber=False, dunkel=0.0):
+        """Aktive Kamera hervorheben bzw. (Programmansicht) bildfüllend zeigen.
+        sauber: ohne Beschriftung (Schnittvorschau); dunkel: Schwarzanteil 0…1."""
         if programm is not None:
             self.programm = programm
-        aenderung = (aktiv, self.programm, hinweis) != getattr(self, "_letzte", None)
-        self.aktiv, self.hinweis = aktiv, hinweis
+        dunkel = round(min(1.0, max(0.0, dunkel)), 2)
+        zustand = (aktiv, self.programm, hinweis, sauber, dunkel)
+        aenderung = zustand != getattr(self, "_letzte", None)
+        self.aktiv, self.hinweis, self.sauber, self.dunkel = aktiv, hinweis, sauber, dunkel
         if not self.geladen or not aenderung:
             return
-        self._letzte = (aktiv, self.programm, hinweis)
+        self._letzte = zustand
         n = proxy.raster(len(self.namen))
         if self.programm and aktiv is not None and aktiv >= 0:
             x, y = proxy.kachel_position(aktiv, len(self.namen))
@@ -139,7 +158,9 @@ class Player(QWidget):
             for r in ((0, 0, x0 + 2, h), (x0 + vb - 2, 0, w, h), (0, 0, w, y0 + 2), (0, y0 + vh - 2, w, h)):
                 if r[2] > r[0] and r[3] > r[1]:
                     ereignisse.append(_flaeche(*r))
-            if 0 <= self.aktiv < len(self.namen):
+            if self.dunkel > 0:
+                ereignisse.append(_flaeche(x0, y0, x0 + vb, y0 + vh, deckung=self.dunkel))
+            if 0 <= self.aktiv < len(self.namen) and not self.sauber:
                 ereignisse.append(_text(x0 + 12, y0 + 10, f"{self.aktiv + 1}  {self.namen[self.aktiv]}", 28))
         else:
             kb, kh = vb / n, vh / n
@@ -163,8 +184,9 @@ def _text(x, y, text, groesse, farbe="&HFFFFFF&"):
             f"\\fnDejaVu Sans}}{text}")
 
 
-def _flaeche(x0, y0, x1, y1):
-    return (f"{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\p1}}"
+def _flaeche(x0, y0, x1, y1, deckung=1.0):
+    alpha = f"{int(round((1 - deckung) * 255)):02X}"
+    return (f"{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\1a&H{alpha}&\\p1}}"
             f"m {x0:.0f} {y0:.0f} l {x1:.0f} {y0:.0f} {x1:.0f} {y1:.0f} {x0:.0f} {y1:.0f}{{\\p0}}")
 
 

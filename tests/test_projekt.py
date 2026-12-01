@@ -71,3 +71,35 @@ def test_speichern_laden(p, tmp_path):
     q = Projekt.laden(tmp_path / "x.json")
     assert q.schnitt == p.schnitt and q.auslassungen == p.auslassungen
     assert q.fps == Fraction(25) and q.kameras[0].teile[1].versatz == 60.0
+
+
+def test_ausgabe_zu_master(p):
+    p.auslassen(100, 300)
+    p.auslassen(1000, 1100)
+    for m in (0, 99, 300, 999, 1100, 2499):
+        assert p.ausgabe_zu_master(p.master_zu_ausgabe(m)) == m
+    assert p.ausgabe_zu_master(10 ** 6) == 2499
+
+
+def test_helligkeit(p):
+    p.schwarz_blende = 1.0                      # 25 Bilder
+    p.auslassen(1000, 1100, schwarz=True)
+    assert p.helligkeit_bei(0) == 0
+    assert p.helligkeit_bei(25) == 1
+    assert p.helligkeit_bei(999) == pytest.approx(1 / 25)
+    assert p.helligkeit_bei(1100) == 0
+    assert p.helligkeit_bei(1112) == pytest.approx(12 / 25)
+    assert p.helligkeit_bei(1050) == 0           # ausgelassen
+    assert p.helligkeit_bei(2499) == pytest.approx(1 / 25)
+
+
+def test_achse_vorschau(p):
+    from konzertschnitt.gui.zeitleiste import Achse
+    p.auslassen(100, 300)
+    a = Achse(p, vorschau=True)
+    assert a.laenge == 2300
+    assert a.zu_achse(50) == 50 and a.zu_achse(300) == 100 and a.zu_achse(200) == 100
+    assert a.zu_master(100) == 300
+    assert a.stuecke(50, 400) == [(50, 100), (100, 200)]
+    assert a.fugen() == [(100, 300)]
+    assert Achse(p, vorschau=False).zu_achse(200) == 200

@@ -1,4 +1,8 @@
-"""Hauptfenster: Video oben, Zeitleiste unten, Menü- und Symbolleiste.
+"""Hauptfenster: Video oben, darunter Bedienleiste, Zeitleiste und Bildlauf.
+
+Drei Ansichten: Mosaik (alle Kameras), Programm (aktive Kamera groß,
+Auslassungen werden übersprungen) und Schnittvorschau (nur das fertige
+Video – Zeitleiste und Wiedergabe in der Zeit des fertigen Videos).
 
 Speichern passiert automatisch (kurz nach jeder Änderung); Rückgängig hält
 die Schnittentscheidungen der Sitzung vor.
@@ -19,6 +23,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
 
 from .. import kdenlive, proxy, sync
 from ..projekt import Marker, Projekt
+from .bedienleiste import Bedienleiste, Bildlauf
 from .player import Player
 from .zeitleiste import Zeitleiste, farbe, zeitcode
 
@@ -49,19 +54,32 @@ class Hauptfenster(QMainWindow):
         super().__init__()
         self.p: Projekt | None = None
         self.rueck, self.vor = [], []
-        self.programm = False
+        self.modus = "mosaik"          # "mosaik" | "programm" | "vorschau"
+        self._edl = None               # behaltene Bereiche, die der Player gerade als EDL spielt
         self._job = None
         self.einstellungen = QSettings("konzertschnitt", "konzertschnitt")
 
         self.player = Player()
         self.player.setFocusPolicy(Qt.NoFocus)
         self.zeitleiste = Zeitleiste()
+        self.bildlauf = Bildlauf(self.zeitleiste)
+        self._aktionen()
+        self.bedien = Bedienleiste(self)
+        unten = QWidget()
+        v = QVBoxLayout(unten)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self.bedien)
+        v.addWidget(self.zeitleiste, 1)
+        v.addWidget(self.bildlauf)
         teiler = QSplitter(Qt.Vertical)
         teiler.addWidget(self.player)
-        teiler.addWidget(self.zeitleiste)
+        teiler.addWidget(unten)
         teiler.setStretchFactor(0, 3)
         teiler.setStretchFactor(1, 1)
         self.setCentralWidget(teiler)
+        self.zeitleiste.ansichtGeaendert.connect(self._zeitleiste_ansicht)
+        self.bedien.zoomGewaehlt.connect(lambda ppf: self.zeitleiste.zoom_setzen(ppf))
 
         self.zeitleiste.positionGewaehlt.connect(self.springen)
         self.zeitleiste.vorAenderung.connect(self._merken)
@@ -80,7 +98,6 @@ class Hauptfenster(QMainWindow):
         self._takt = QTimer(self, interval=40, timeout=self._tick)
         self._takt.start()
 
-        self._aktionen()
         self.resize(1400, 900)
         self._titel()
 
@@ -127,21 +144,30 @@ class Hauptfenster(QMainWindow):
         self.a_einst = a("Projekt&einstellungen …", self.einstellungen_dialog)
 
         self.a_play = a("Abspielen/Pause", self.player_umschalten, "Space")
-        a("Bild zurück", lambda: self._schritt(-1), "Left")
-        a("Bild vor", lambda: self._schritt(1), "Right")
+        self.a_bild_zurueck = a("Bild zurück", lambda: self._schritt(-1), "Left")
+        self.a_bild_vor = a("Bild vor", lambda: self._schritt(1), "Right")
         a("1 s zurück", lambda: self._schritt(-int(self._fps())), "Shift+Left")
         a("1 s vor", lambda: self._schritt(int(self._fps())), "Shift+Right")
         a("10 s zurück", lambda: self._schritt(-10 * int(self._fps())), "Alt+Left")
         a("10 s vor", lambda: self._schritt(10 * int(self._fps())), "Alt+Right")
-        a("Vorheriger Schnitt", lambda: self._schnitt_springen(-1), "Ctrl+Left")
-        a("Nächster Schnitt", lambda: self._schnitt_springen(1), "Ctrl+Right")
-        a("Anfang", lambda: self.springen(0), "Home")
-        a("Ende", lambda: self.springen(self.p.master_frames - 1 if self.p else 0), "End")
-        self.a_programm = a("&Programm/Mosaik umschalten", self.programm_umschalten, "Tab")
-        self.a_programm.setCheckable(True)
+        self.a_schnitt_zurueck = a("Vorheriger Schnitt", lambda: self._schnitt_springen(-1), "Ctrl+Left")
+        self.a_schnitt_vor = a("Nächster Schnitt", lambda: self._schnitt_springen(1), "Ctrl+Right")
+        self.a_anfang_springen = a("Zum Anfang", self._zum_anfang, "Home")
+        self.a_ende_springen = a("Zum Ende", self._zum_ende, "End")
+        gruppe = QActionGroup(self)
+        self.a_mosaik = a("&Mosaik (alle Kameras)", lambda: self.modus_setzen("mosaik"), "F2")
+        self.a_programm = a("&Programm (aktive Kamera)", lambda: self.modus_setzen("programm"), "F3")
+        self.a_vorschau_modus = a("&Schnittvorschau (nur das fertige Video)", lambda: self.modus_setzen("vorschau"),
+                                  ["V", "F4"])
+        for x in (self.a_mosaik, self.a_programm, self.a_vorschau_modus):
+            x.setCheckable(True)
+            gruppe.addAction(x)
+        self.a_mosaik.setChecked(True)
+        self.a_tab = a("Mosaik ↔ Programm", lambda: self.modus_setzen(
+            "programm" if self.modus == "mosaik" else "mosaik"), "Tab")
         self.a_zoom_rein = a("Hineinzoomen", lambda: self.zeitleiste.zoomen(1.5), ["+", "="])
         self.a_zoom_raus = a("Herauszoomen", lambda: self.zeitleiste.zoomen(1 / 1.5), "-")
-        self.a_zoom_alles = a("Ganzes Konzert", self.zeitleiste.alles_zeigen, "Ctrl+0")
+        self.a_zoom_alles = a("Ganzes Konzert zeigen", self.zeitleiste.alles_zeigen, "Ctrl+0")
 
         self.a_sync = a("Fehlende Teile &synchronisieren", lambda: self.synchronisieren(False))
         self.a_sync_alle = a("Alle Teile neu synchronisieren", lambda: self.synchronisieren(True))
@@ -165,19 +191,20 @@ class Hauptfenster(QMainWindow):
         for x in (self.a_sync, self.a_sync_alle, self.a_sync_bericht, None, self.a_pruefen, self.a_proxy):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
-        for x in (self.a_programm, None, self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles):
+        for x in (self.a_mosaik, self.a_programm, self.a_vorschau_modus, self.a_tab, None,
+                  self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles):
             m.addSeparator() if x is None else m.addAction(x)
         mb.addMenu("&Hilfe").addAction(self.a_hilfe)
 
-        for akt, kurz in ((self.a_play, "▶ ⏸"), (self.a_schnitt, "✂ Schnitt"), (self.a_auslassen, "Auslassen"),
-                          (self.a_auslassen_s, "Auslassen ■"), (self.a_marker, "Marker"),
-                          (self.a_programm, "Programm"), (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …")):
+        for akt in list(self.actions()):
+            if akt.shortcut().toString():
+                akt.setToolTip(f"{akt.text().replace('&', '')}  ({akt.shortcut().toString()})")
+        for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …"),
+                          (self.a_rueck, "↶"), (self.a_vor, "↷")):
             akt.setIconText(kurz)
-            akt.setToolTip(f"{akt.text().replace('&', '')} ({akt.shortcut().toString()})")
-        self.leiste = self.addToolBar("Werkzeuge")
-        self.leiste.setObjectName("werkzeuge")
-        for x in (self.a_play, None, self.a_schnitt, self.a_auslassen, self.a_auslassen_s, self.a_marker, None,
-                  self.a_programm, None, self.a_kdenlive, self.a_render):
+        self.leiste = self.addToolBar("Projekt")
+        self.leiste.setObjectName("projekt")
+        for x in (self.a_oeffnen, None, self.a_rueck, self.a_vor, None, self.a_kdenlive, self.a_render):
             self.leiste.addSeparator() if x is None else self.leiste.addAction(x)
         self.kamera_leiste = self.addToolBar("Kameras")
         self.kamera_leiste.setObjectName("kameras")
@@ -234,11 +261,19 @@ class Hauptfenster(QMainWindow):
             self._proxy_laden()
 
     def _proxy_laden(self):
-        if proxy.aktuell(self.p):
-            self.player.laden(proxy.mosaik_pfad(self.p), self.p.fps, [k.name for k in self.p.kameras])
-            QTimer.singleShot(300, lambda: self.springen(self.zeitleiste.position))
-        else:
+        if not proxy.aktuell(self.p):
             self.proxy_erzeugen()
+            return
+        pos = self.zeitleiste.position
+        if self.modus == "vorschau":
+            self._edl = self.p.behaltene_bereiche()
+            start = self.p.master_zu_ausgabe(pos)
+            start = self.zeitleiste.achse.zu_achse(pos) if start is None else start
+        else:
+            self._edl, start = None, pos
+        self.player.laden(proxy.mosaik_pfad(self.p), self.p.fps, [k.name for k in self.p.kameras],
+                          bereiche=self._edl, start=start)
+        self._ansicht(pos, erzwingen=True)
 
     def _speichern(self):
         if self.p:
@@ -374,40 +409,74 @@ class Hauptfenster(QMainWindow):
     def _fps(self):
         return float(self.p.fps) if self.p else 25.0
 
+    def _player_master(self):
+        """Abspielposition des Players als Master-Frame."""
+        f = self.player.frame()
+        return self.p.ausgabe_zu_master(f) if self._edl is not None else f
+
     def springen(self, frame):
         if not self.p:
             return
         frame = max(0, min(int(frame), self.p.master_frames - 1))
-        self.player.springen(frame)
+        if self._edl is not None:
+            ziel = self.p.master_zu_ausgabe(frame)
+            if ziel is None:                    # ausgelassen → an die Fuge
+                ziel = self.zeitleiste.achse.zu_achse(frame)
+                frame = self.p.ausgabe_zu_master(ziel)
+            self.player.springen(ziel)
+        else:
+            self.player.springen(frame)
         self.zeitleiste.position_setzen(frame, folgen=False)
         self._ansicht(frame)
 
-    def _schritt(self, n):
+    def _zum_anfang(self):
         if self.p:
-            self.player.pause()
+            self.springen(self.p.behaltene_bereiche()[0][0] if self.modus == "vorschau" else 0)
+
+    def _zum_ende(self):
+        if self.p:
+            self.springen(self.p.ende_frame - 1 if self.modus == "vorschau" else self.p.master_frames - 1)
+
+    def _schritt(self, n):
+        if not self.p:
+            return
+        self.player.pause()
+        if self.modus == "vorschau":
+            o = self.zeitleiste.achse.zu_achse(self.zeitleiste.position) + n
+            self.springen(self.p.ausgabe_zu_master(max(0, o)))
+        else:
             self.springen(self.zeitleiste.position + n)
 
     def player_umschalten(self):
-        if self.p and self.programm and not self.player.spielt:
+        if self.p and self.modus == "programm" and not self.player.spielt:
             a = self.p.auslassung_bei(self.zeitleiste.position)
             if a:
                 self.springen(a.bis)
         self.player.abspielen_umschalten()
 
-    def programm_umschalten(self):
-        self.programm = not self.programm
-        self.a_programm.setChecked(self.programm)
-        if self.p:
-            self._ansicht(self.zeitleiste.position, erzwingen=True)
+    def modus_setzen(self, modus):
+        alt = self.modus
+        self.modus = modus
+        {"mosaik": self.a_mosaik, "programm": self.a_programm, "vorschau": self.a_vorschau_modus}[modus].setChecked(True)
+        if not self.p:
+            return
+        if (alt == "vorschau") != (modus == "vorschau"):
+            spielte = self.player.spielt
+            self.zeitleiste.vorschau_setzen(modus == "vorschau")
+            self._proxy_laden()
+            if spielte:
+                QTimer.singleShot(200, self.player.abspielen_umschalten)
+        self._ansicht(self.zeitleiste.position, erzwingen=True)
 
     def _tick(self):
         self._ticks = getattr(self, "_ticks", 0) + 1
+        self.bedien.spielt(self.player.spielt)
         if self.p and not self.player.spielt and self._ticks % 25 == 0:
             self._ansicht(self.zeitleiste.position, erzwingen=True)   # Overlay nach Größenänderung
         if not self.p or not self.player.spielt:
             return
-        f = self.player.frame()
-        if self.programm:
+        f = self._player_master()
+        if self.modus == "programm":
             a = self.p.auslassung_bei(f)
             if a:                                   # Programm: Ausgelassenes überspringen
                 self.springen(a.bis)
@@ -421,17 +490,34 @@ class Hauptfenster(QMainWindow):
         namen = [k.name for k in self.p.kameras]
         kam = self.p.kamera_bei(frame)
         idx = namen.index(kam) if kam in namen else -1
-        hinweis = ""
-        if self.p.ausgelassen(frame):
-            hinweis = "ausgelassen"
-        elif self.p.teil_bei(kam, frame) is None:
-            hinweis = f"{kam}: kein Material"
+        ohne = self.p.teil_bei(kam, frame) is None
         if erzwingen:
             self.player._letzte = None
-        self.player.ansicht(idx, self.programm, hinweis)
-        self.status_pos.setText(f"{zeitcode(frame, self._fps())}  │  oben: {kam}  │  "
-                                f"Video {self._ausgabe_text(frame)} "
-                                f"von {zeitcode(self.p.ausgabe_frames(), self._fps())}")
+        if self.modus == "vorschau":
+            versteckt = idx >= 0 and not self.p.kameras[idx].sichtbar
+            dunkel = 1.0 if (ohne or versteckt) else 1.0 - self.p.helligkeit_bei(frame)
+            self.player.ansicht(idx, True, "", sauber=True, dunkel=dunkel)
+        else:
+            hinweis = ""
+            if self.p.ausgelassen(frame):
+                hinweis = "ausgelassen"
+            elif ohne:
+                hinweis = f"{kam}: kein Material"
+            self.player.ansicht(idx, self.modus == "programm", hinweis)
+        fps = self._fps()
+        if self.modus == "vorschau":
+            self.bedien.zeit.setText(self._ausgabe_text(frame))
+            self.bedien.info.setText(f"/ {zeitcode(self.p.ausgabe_frames(), fps)[:-3]}  {kam}")
+        else:
+            self.bedien.zeit.setText(zeitcode(frame, fps))
+            self.bedien.info.setText(kam)
+        self.status_pos.setText(f"Master {zeitcode(frame, fps)}  │  oben: {kam}  │  "
+                                f"Video {self._ausgabe_text(frame)} von {zeitcode(self.p.ausgabe_frames(), fps)}")
+
+    def _zeitleiste_ansicht(self):
+        z = self.zeitleiste
+        self.bedien.zoom_anzeigen(z.ppf, z.ppf_min)
+        self.bildlauf.anzeigen()
 
     def _ausgabe_text(self, frame):
         a = self.p.master_zu_ausgabe(frame)
@@ -471,7 +557,9 @@ class Hauptfenster(QMainWindow):
             self._herstellen(self.vor.pop())
 
     def _geaendert(self):
-        self.zeitleiste.update()
+        self.zeitleiste.neu_berechnen()
+        if self.p and self._edl is not None and self._edl != self.p.behaltene_bereiche():
+            self._proxy_laden()                  # Schnittvorschau: neue Schnittliste
         if self.p:
             self._ansicht(self.zeitleiste.position, erzwingen=True)
         self._speichern_timer.start()
@@ -483,7 +571,7 @@ class Hauptfenster(QMainWindow):
         if not self.p:
             return
         self._merken()
-        f = self.player.frame() if self.player.spielt else self.zeitleiste.position
+        f = self._player_master() if self.player.spielt else self.zeitleiste.position
         self.p.schneiden(f, name)
         self._geaendert()
 
@@ -667,8 +755,10 @@ M – Lied-Marker
 
 ← / → – ein Bild, Umschalt: 1 s, Alt: 10 s
 Strg+← / → – vorheriger/nächster Schnitt
-Tab – Programm (aktive Kamera groß, Auslassungen übersprungen) / Mosaik
-Strg+Mausrad – Zoom, Strg+0 – ganzes Konzert
+F2 / F3 / V – Mosaik / Programm / Schnittvorschau (nur das fertige Video),
+Tab – Mosaik ↔ Programm
+Mausrad oder mittlere Maustaste ziehen – Zeitleiste verschieben
+Strg+Mausrad, + / − oder Zoomregler – Zoom, Strg+0 – ganzes Konzert
 Strg+Z / Strg+Umschalt+Z – Rückgängig / Wiederholen
 
 Gespeichert wird automatisch."""

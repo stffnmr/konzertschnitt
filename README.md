@@ -46,6 +46,9 @@ Arbeiten wie bisher in Kdenlive).
 
 ## Bedienung (F1 im Programm)
 
+Über der Zeitleiste liegt die Bedienleiste: Transport, Zeitanzeige,
+Schnittwerkzeuge, Ansicht (Mosaik/Programm/Vorschau) und Zoom.
+
 | Taste | Wirkung |
 |---|---|
 | Leertaste | Abspielen/Pause |
@@ -58,7 +61,10 @@ Arbeiten wie bisher in Kdenlive).
 | U | Auslassung wiederherstellen |
 | [ / ] | Videoanfang/-ende |
 | M | Lied-Marker (werden Guides in Kdenlive) |
-| Tab | Programmansicht (aktive Kamera groß, Auslassungen übersprungen) ↔ Mosaik |
+| F2 / F3 / V | Mosaik / Programm / **Schnittvorschau** (nur das fertige Video: Zeitleiste ohne Auslassungen, lückenlose Wiedergabe, Schwarzblenden) |
+| Tab | Mosaik ↔ Programm |
+| Mausrad, mittlere Maustaste ziehen, Bildlaufleiste | Zeitleiste verschieben |
+| Strg+Mausrad, + / −, Zoomregler, Strg+0 | Zoom, ganzes Konzert |
 | ←/→, Umschalt, Alt | 1 Bild, 1 s, 10 s |
 | Strg+Z / Strg+Umschalt+Z | Rückgängig/Wiederholen |
 
@@ -116,8 +122,8 @@ tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildg
 
 - Mit echtem Material testen (Mixtape 10/2026): Sync-Güte mit echten
   Kameramikros, Dauer der Proxy-Erzeugung für 2 h × 4 Kameras auf dem Laptop.
-- In der GUI hört man an Auslassungen noch einen harten Sprung (der Proxy
-  spielt den rohen Master). Die Überblendung entsteht erst im Export/Render.
+- In der GUI (auch in der Schnittvorschau) hört man an Auslassungen noch einen
+  harten Sprung. Die Ton-Überblendung entsteht erst im Export/Render.
 - Teile ohne brauchbaren Ton lassen sich nur manuell synchronisieren
   (Sync-Bericht, Versatz bildweise).
 - Titel/Abspann nach Vorlage, Einzelexport der Lieder (Marker), Ton-Vorhören
