@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "konzertschnitt"
+version = "0.1.0"
+description = "Multicam-Schnitt fürs Chorkonzert: einmal synchronisieren, dann nur Kamera wählen"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "PySide6-Essentials", "mpv"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+ks = "konzertschnitt.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["konzertschnitt*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["langsam: rendert mit melt/Kdenlive (Flatpak nötig)"]
