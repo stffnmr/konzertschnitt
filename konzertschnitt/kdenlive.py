@@ -426,8 +426,9 @@ def melt_befehl():
     raise RuntimeError("melt nicht gefunden (weder Kdenlive-Flatpak noch lokal)")
 
 
-def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print):
-    """Projekt über eine .kdenlive-Datei mit melt rendern (H.264/AAC)."""
+def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print, fortschritt=None):
+    """Projekt über eine .kdenlive-Datei mit melt rendern (H.264/AAC).
+    fortschritt(anteil 0..1) wird regelmäßig aufgerufen."""
     ziel = Path(ziel).resolve()
     if kdenlive_datei is None:
         # Flatpak sieht /tmp nicht → neben das Projekt legen
@@ -439,9 +440,29 @@ def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print):
     else:
         params = ["vcodec=libx264", "preset=medium", "crf=18", "acodec=aac", "ab=256k",
                   "movflags=+faststart"]
-    befehl = melt_befehl() + [str(kdenlive_datei), "-consumer", f"avformat:{ziel}",
+    befehl = melt_befehl() + [str(kdenlive_datei), "-progress", "-consumer", f"avformat:{ziel}",
                               "real_time=-1", "threads=0", *params]
     meldung("Rendern: " + " ".join(befehl))
-    subprocess.run(befehl, check=True, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    gesamt = max(1, projekt.ausgabe_frames())
+    proc = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, bufsize=1)
+    rest = []
+    puffer = ""
+    while True:
+        stueck = proc.stderr.read(256)
+        if not stueck:
+            break
+        puffer += stueck
+        *teile, puffer = puffer.replace("\r", "\n").split("\n")
+        for zeile in teile:
+            if zeile.startswith("Current Frame:"):
+                if fortschritt:
+                    try:
+                        fortschritt(min(1.0, int(zeile.split(",")[0].split(":")[1]) / gesamt))
+                    except ValueError:
+                        pass
+            elif zeile.strip():
+                rest.append(zeile)
+    if proc.wait():
+        raise RuntimeError("melt: " + "\n".join(rest[-20:]))
     return ziel

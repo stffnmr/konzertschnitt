@@ -1,0 +1,177 @@
+"""Videoanzeige mit libmpv, eingebettet in ein Qt-Widget.
+
+Gespielt wird nur der Mosaik-Proxy. Die Programmansicht (aktive Kamera
+bildfüllend) entsteht durch Zoom und Verschieben derselben Datei – das
+kostet keine zusätzliche Dekodierung und kann nicht asynchron werden.
+"""
+
+import locale
+import math
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QWidget
+
+from .. import proxy
+
+
+class Player(QWidget):
+    fehler = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_DontCreateNativeAncestors)
+        self.setAttribute(Qt.WA_NativeWindow)
+        self.setMinimumSize(320, 180)
+        self.setStyleSheet("background: black;")
+        self.mpv = None
+        self.fps = 25.0
+        self.namen = []
+        self.aktiv = 0
+        self.programm = False
+        self.hinweis = ""
+
+    def _mpv(self):
+        if self.mpv is None:
+            import mpv
+            locale.setlocale(locale.LC_NUMERIC, "C")       # verlangt libmpv
+            self.mpv = mpv.MPV(wid=str(int(self.winId())), keep_open="always", osc=False,
+                               input_default_bindings=False, input_vo_keyboard=False,
+                               hr_seek="yes", hwdec="auto-safe", pause=True,
+                               osd_level=0, idle=True, vo="gpu,x11")
+        return self.mpv
+
+    def laden(self, pfad, fps, namen):
+        self.fps = float(fps)
+        self.namen = list(namen)
+        m = self._mpv()
+        m.play(str(pfad))
+        m.pause = True
+
+    def schliessen(self):
+        if self.mpv:
+            self.mpv.terminate()
+            self.mpv = None
+
+    # ---------- Steuerung ----------
+
+    @property
+    def geladen(self):
+        return self.mpv is not None and self.mpv.path is not None
+
+    def frame(self):
+        if not self.geladen:
+            return 0
+        t = self.mpv.time_pos
+        return int(round((t or 0.0) * self.fps))
+
+    def springen(self, frame):
+        if self.geladen:
+            self.mpv.seek(max(0, frame) / self.fps + 0.001, reference="absolute", precision="exact")
+
+    def schritt(self, n):
+        if not self.geladen:
+            return
+        self.mpv.pause = True
+        if n == 1:
+            self.mpv.command("frame-step")
+        elif n == -1:
+            self.mpv.command("frame-back-step")
+        else:
+            self.springen(self.frame() + n)
+
+    def abspielen_umschalten(self):
+        if self.geladen:
+            self.mpv.pause = not self.mpv.pause
+
+    @property
+    def spielt(self):
+        return self.geladen and not self.mpv.pause
+
+    def pause(self):
+        if self.geladen:
+            self.mpv.pause = True
+
+    # ---------- Ansicht ----------
+
+    def ansicht(self, aktiv, programm=None, hinweis=""):
+        """Aktive Kamera hervorheben bzw. (Programmansicht) bildfüllend zeigen."""
+        if programm is not None:
+            self.programm = programm
+        aenderung = (aktiv, self.programm, hinweis) != getattr(self, "_letzte", None)
+        self.aktiv, self.hinweis = aktiv, hinweis
+        if not self.geladen or not aenderung:
+            return
+        self._letzte = (aktiv, self.programm, hinweis)
+        n = proxy.raster(len(self.namen))
+        if self.programm and aktiv is not None and aktiv >= 0:
+            x, y = proxy.kachel_position(aktiv, len(self.namen))
+            self.mpv.video_zoom = math.log2(n)
+            self.mpv.video_pan_x = 0.5 - (x + 0.5) / n
+            self.mpv.video_pan_y = 0.5 - (y + 0.5) / n
+        else:
+            self.mpv.video_zoom = 0
+            self.mpv.video_pan_x = 0
+            self.mpv.video_pan_y = 0
+        self._overlay()
+
+    def _overlay(self):
+        """Kamerarahmen und Namen als mpv-OSD (ASS-Zeichnung)."""
+        try:
+            dim = self.mpv.osd_dimensions
+        except Exception:
+            return
+        if not dim or not dim.get("w"):
+            return
+        w, h = dim["w"], dim["h"]
+        # Videorechteck ohne Zoom selbst berechnen (die OSD-Ränder enthalten den Zoom)
+        try:
+            breite, hoehe = self.mpv.width or 16, self.mpv.height or 9
+        except Exception:
+            breite, hoehe = 16, 9
+        skala = min(w / breite, h / hoehe)
+        vb, vh = breite * skala, hoehe * skala
+        x0, y0 = (w - vb) / 2, (h - vh) / 2
+        n = proxy.raster(len(self.namen))
+        ereignisse = []
+        if self.programm:
+            # Nachbarkacheln abdecken: nach dem Zoom liegt die aktive Kachel
+            # genau im ursprünglichen Videorechteck.
+            for r in ((0, 0, x0 + 2, h), (x0 + vb - 2, 0, w, h), (0, 0, w, y0 + 2), (0, y0 + vh - 2, w, h)):
+                if r[2] > r[0] and r[3] > r[1]:
+                    ereignisse.append(_flaeche(*r))
+            if 0 <= self.aktiv < len(self.namen):
+                ereignisse.append(_text(x0 + 12, y0 + 10, f"{self.aktiv + 1}  {self.namen[self.aktiv]}", 28))
+        else:
+            kb, kh = vb / n, vh / n
+            for i, name in enumerate(self.namen):
+                x, y = proxy.kachel_position(i, len(self.namen))
+                kx, ky = x0 + x * kb, y0 + y * kh
+                ereignisse.append(_text(kx + 8, ky + 6, f"{i + 1}  {name}", 20))
+                if i == self.aktiv:
+                    ereignisse.append(_rahmen(kx + 2, ky + 2, kx + kb - 2, ky + kh - 2))
+        if self.hinweis:
+            ereignisse.append(_text(x0 + 12, y0 + vh - 40, self.hinweis, 22, farbe="&H4040FF&"))
+        self.mpv.command("osd-overlay", 1, "ass-events", "\n".join(ereignisse), w, h, 0, "no", "no")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._letzte = None
+
+
+def _text(x, y, text, groesse, farbe="&HFFFFFF&"):
+    return (f"{{\\an7\\pos({x:.0f},{y:.0f})\\fs{groesse}\\bord2\\3c&H000000&\\1c{farbe}"
+            f"\\fnDejaVu Sans}}{text}")
+
+
+def _flaeche(x0, y0, x1, y1):
+    return (f"{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\p1}}"
+            f"m {x0:.0f} {y0:.0f} l {x1:.0f} {y0:.0f} {x1:.0f} {y1:.0f} {x0:.0f} {y1:.0f}{{\\p0}}")
+
+
+def _rahmen(x0, y0, x1, y1, staerke=5):
+    def rechteck(a, b, c, d):
+        return f"m {a:.0f} {b:.0f} l {c:.0f} {b:.0f} {c:.0f} {d:.0f} {a:.0f} {d:.0f}"
+    s = staerke
+    form = " ".join([rechteck(x0, y0, x1, y0 + s), rechteck(x0, y1 - s, x1, y1),
+                     rechteck(x0, y0, x0 + s, y1), rechteck(x1 - s, y0, x1, y1)])
+    return f"{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H00D7FF&\\p1}}{form}{{\\p0}}"
