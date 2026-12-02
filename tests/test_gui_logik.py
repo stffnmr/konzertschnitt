@@ -38,8 +38,20 @@ class FakePlayer:
         pass
 
 
+@pytest.fixture(autouse=True)
+def keine_dialoge(monkeypatch):
+    """Modale Meldungen würden den Test blockieren – Fehler sofort sichtbar machen."""
+    from konzertschnitt.gui import hauptfenster
+
+    def fehler(*a, **k):
+        raise AssertionError(f"Dialog: {a[-1] if a else k}")
+    monkeypatch.setattr(hauptfenster.QMessageBox, "critical", staticmethod(fehler))
+    monkeypatch.setattr(hauptfenster.QMessageBox, "warning", staticmethod(fehler))
+    monkeypatch.setattr(hauptfenster.QMessageBox, "information", staticmethod(lambda *a, **k: None))
+
+
 @pytest.fixture
-def fenster(synchron, monkeypatch):
+def fenster(synchron, monkeypatch, tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     from konzertschnitt import proxy
     from konzertschnitt.gui import hauptfenster
@@ -48,7 +60,12 @@ def fenster(synchron, monkeypatch):
     for alt in (f.programm, f.quelle):
         alt.deleteLater()
     f.programm, f.quelle = FakePlayer(), FakePlayer()
-    f.oeffnen(synchron)
+    # eigene Kopie, damit kein Test das gemeinsame Testprojekt überschreibt
+    import shutil
+    kopie = tmp_path / "projekt.json"
+    shutil.copy(synchron, kopie)
+    (tmp_path / "Arbeitsdateien").symlink_to(synchron.parent / "Arbeitsdateien")
+    f.oeffnen(kopie)
     from konzertschnitt.projekt import Abschnitt
     f.p.schnitt = [Abschnitt(0, "Seite"), Abschnitt(1000, "Hand")]
     f.p.auslassungen = []
@@ -403,3 +420,22 @@ def test_analyse_anwenden_teilen_rueckgaengig(fenster):
     assert "Geteilt (Stativ)" in f.korb.protokoll.toPlainText()
     f.rueckgaengig()
     assert len(f.p.kamera("Stativ").teile) == 1
+
+
+def test_drift_dialog_ohne_drift(fenster, monkeypatch):
+    from konzertschnitt.gui import hauptfenster
+    f = fenster
+    gezeigt = []
+
+    class Attrappe:
+        def __init__(self, zeilen, gemeinsam, spanne, parent=None):
+            gezeigt.append((zeilen, gemeinsam, spanne))
+
+        def exec(self):
+            return 0
+    monkeypatch.setattr(hauptfenster, "DriftDialog", Attrappe)
+    f.drift_pruefen()
+    _warten(f)
+    (zeilen, gemeinsam, spanne), = gezeigt
+    assert len(zeilen) == 4 and abs(gemeinsam) < 30
+    assert "Drift Hand" in f.korb.protokoll.toPlainText()

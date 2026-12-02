@@ -90,6 +90,7 @@ class Master:
     stumm: bool = False
     teile: list[MasterTeil] = field(default_factory=list)
     geschrieben: str = ""            # Stand der Teile, aus dem ``datei`` erzeugt wurde
+    tempo: float = 1.0               # Pultton-Geschwindigkeit nach Drift-Angleich (1 = unverändert)
 
 
 @dataclass
@@ -261,11 +262,11 @@ class Projekt:
             if t is teil or t.versatz is None:
                 continue
             v = round(t.versatz * self.fps)
-            aus.append((v, v + _laenge(t, self.fps)))
+            aus.append((v, v + _laenge(t, self.fps, self.master.tempo)))
         return sorted(aus)
 
     def platz_frei(self, teil, versatz_frames):
-        n = _laenge(teil, self.fps)
+        n = _laenge(teil, self.fps, self.master.tempo)
         return all(versatz_frames + n <= von or versatz_frames >= bis for von, bis in self._nachbarn(teil))
 
     def spielraum(self, teil):
@@ -273,7 +274,7 @@ class Projekt:
         überlappen, ausgehend von der aktuellen Lage. None = unbegrenzt
         (vorn heißt das: das Projekt darf nach hinten rücken)."""
         v = round(teil.versatz * self.fps)
-        n = _laenge(teil, self.fps)
+        n = _laenge(teil, self.fps, self.master.tempo)
         links = max((bis for von, bis in self._nachbarn(teil) if bis <= v), default=None)
         rechts = min((von for von, bis in self._nachbarn(teil) if von >= v + n), default=None)
         return links, None if rechts is None else rechts - n
@@ -314,13 +315,38 @@ class Projekt:
     def master_stand(self):
         """Kennung der platzierten Pultton-Teile – ändert sie sich, muss die
         verschmolzene Datei neu geschrieben werden."""
-        return ";".join(f"{t.datei}@{t.versatz:.6f}" for t in
-                        sorted((t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz))
+        return f"tempo={self.master.tempo:.9f};" + ";".join(f"{t.datei}@{t.versatz:.6f}" for t in sorted(
+            (t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz))
 
     def master_einfach(self):
-        """Ein einziger Pultton-Teil bei 0 → keine verschmolzene Datei nötig."""
+        """Ein einziger Pultton-Teil bei 0, ohne Tempo-Angleich → keine eigene Datei nötig."""
         teile = [t for t in self.master.teile if t.versatz is not None]
-        return len(teile) == 1 and abs(teile[0].versatz) < 1e-9
+        return len(teile) == 1 and abs(teile[0].versatz) < 1e-9 and self.master.tempo == 1.0
+
+    def tempo_angleichen(self, drift):
+        """Pultton-Uhr weicht um ``drift`` (z. B. 230e-6) von den Kameras ab:
+        Pultton wird um diesen Faktor schneller abgespielt, alle Lagen und
+        Positionen auf der Zeitachse werden mitskaliert."""
+        s = 1.0 / (1.0 + drift)
+        for k in self.kameras:
+            for t in k.teile:
+                if t.versatz is not None:
+                    t.versatz = float(t.versatz * s)
+        for t in self.master.teile:
+            if t.versatz is not None:
+                t.versatz = float(t.versatz * s)
+        f = lambda x: int(round(x * s))                    # noqa: E731
+        for a in self.schnitt[1:]:
+            a.ab = f(a.ab)
+        for a in self.auslassungen:
+            a.von, a.bis = f(a.von), f(a.bis)
+        for m in self.marker:
+            m.bei = f(m.bei)
+        self.anfang = f(self.anfang)
+        if self.ende is not None:
+            self.ende = f(self.ende)
+        self.master.tempo *= (1.0 + drift)
+        self.master_aktualisieren()
 
     def master_aktualisieren(self):
         """Nach Änderungen an Pultton-Lagen: einfacher Fall direkt, sonst merkt
@@ -339,7 +365,7 @@ class Projekt:
         """Übergänge zwischen Pultton-Teilen: Liste (master_frame, lücke_s,
         methode). lücke_s < 0 = Überlappung, ≈ 0 = lückenlos."""
         teile = sorted((t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz)
-        return [(int(round(b.versatz * self.fps)), b.versatz - (a.versatz + a.dauer),
+        return [(int(round(b.versatz * self.fps)), b.versatz - (a.versatz + a.dauer / self.master.tempo),
                  b.messung.get("methode", "?")) for a, b in zip(teile, teile[1:])]
 
     def master_luecken(self):
@@ -407,7 +433,7 @@ class Projekt:
         enden = [int(self.master.dauer * self.fps)]
         for t in self.master.teile:
             if t.versatz is not None:
-                enden.append(int((t.versatz + t.dauer) * self.fps))
+                enden.append(int((t.versatz + t.dauer / self.master.tempo) * self.fps))
         for k in self.kameras:
             for t in k.teile:
                 if t.versatz is not None:
@@ -663,9 +689,9 @@ class Projekt:
                         t.video_start, t.audio_start = i.video_start or 0.0, i.audio_start
 
 
-def _laenge(teil, fps):
+def _laenge(teil, fps, tempo=1.0):
     """Länge eines Kamera- oder Pultton-Teils in Frames."""
-    return teil.frames if isinstance(teil, Teil) else int(round(teil.dauer * fps))
+    return teil.frames if isinstance(teil, Teil) else int(round(teil.dauer / tempo * fps))
 
 
 def _naechster_teilbeginn(projekt, kam, pos, bis):

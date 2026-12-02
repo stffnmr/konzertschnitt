@@ -22,7 +22,7 @@ def erwartung(p):
         for m in range(von, bis):
             kam = p.kamera_bei(m)
             t = p.teil_bei(kam, m)           # leere Wiedergabespur → None → schwarz
-            aus.append((kam, m - t.versatz_frames(p.fps)) if t else ("schwarz", None))
+            aus.append((kam, t.beginn + m - t.versatz_frames(p.fps)) if t else ("schwarz", None))
     return aus
 
 

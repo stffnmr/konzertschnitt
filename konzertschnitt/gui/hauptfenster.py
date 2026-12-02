@@ -261,6 +261,9 @@ class Hauptfenster(QMainWindow):
         self.a_analysieren = a("Material a&nalysieren …", self.material_analysieren,
                                tip="Gewählte Dateien/Kamera: mehrere Takes in einer Datei? Gehören Dateien zusammen?")
         self.a_analysieren.setIconText("Material analysieren …")
+        self.a_drift = a("Pultton-&Drift prüfen …", self.drift_pruefen,
+                         tip="Wandert der Versatz aller Kameras gleich? Dann geht die Uhr des Pultrekorders falsch")
+        self.a_drift.setIconText("Drift prüfen …")
         self.a_zurueck_korb = a("Zurück in den Korb", self.zurueck_in_korb,
                                 tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten, Spur entsperrt)")
         for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Alles automatisch"),
@@ -285,7 +288,8 @@ class Hauptfenster(QMainWindow):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
         for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
-                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb):
+                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb, None,
+                  self.a_drift):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
         m = mb.addMenu("&Sync")
@@ -811,6 +815,46 @@ class Hauptfenster(QMainWindow):
             for zeile in zeilen:
                 self.protokoll(zeile)
         self._hintergrund("Analyse anwenden", aufgabe, danach)
+
+    # ================= Pultton-Drift =================
+
+    def drift_pruefen(self):
+        if not self.p:
+            return
+        if not any(t.versatz is not None for k in self.p.kameras for t in k.teile):
+            QMessageBox.information(self, "Pultton-Drift", "Erst Kameraclips platzieren.")
+            return
+        kopie = copy.deepcopy(self.p)
+        self.protokoll("Pultton-Drift prüfen …")
+
+        def aufgabe(arb):
+            return sync.drift_messen(kopie, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
+
+        def danach(erg):
+            zeilen, gemeinsam, spanne = erg
+            for z in zeilen:
+                self.protokoll(f"Drift {z.kamera} · {z.teil}: " + ("nicht messbar" if z.ppm is None else
+                               f"{z.ppm:+.0f} ppm (Rest {z.rest_ms:.1f} ms, {z.fenster} Fenster)"))
+            d = DriftDialog(zeilen, gemeinsam, spanne, self)
+            if d.exec() == QDialog.Accepted and gemeinsam is not None:
+                self._tempo_angleichen(gemeinsam)
+        self._hintergrund("Pultton-Drift prüfen", aufgabe, danach)
+
+    def _tempo_angleichen(self, ppm):
+        vorher = self._zustand()
+        kopie = copy.deepcopy(self.p)
+        for pl in self._player():
+            pl.pause()
+
+        def aufgabe(arb):
+            return kopie, sync.tempo_angleichen(kopie, ppm * 1e-6, meldung=arb.meldung.emit)
+
+        def danach(erg):
+            kopie, zeilen = erg
+            self._projekt_uebernehmen(kopie, [], vorher)
+            for z in zeilen:
+                self.protokoll(z.strip())
+        self._hintergrund("Pultton angleichen", aufgabe, danach)
 
     # ================= Material ausrichten =================
 
@@ -1853,6 +1897,51 @@ class ImportDialog(QDialog):
 
     def werte(self):
         return self.ziel.text(), list(self.master_neu), {n: list(d) for n, d in self.kameras_neu.items()}
+
+
+class DriftDialog(QDialog):
+    """Messergebnis der Drift; OK = Pultton angleichen."""
+
+    def __init__(self, zeilen, gemeinsam, spanne, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Pultton-Drift")
+        self.resize(820, 420)
+        v = QVBoxLayout(self)
+        tab = QTableWidget(len(zeilen), 6)
+        tab.setHorizontalHeaderLabels(["Kamera", "Clip", "Minuten", "Drift ppm", "Rest ms", "Fenster"])
+        tab.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        for r, z in enumerate(zeilen):
+            for c, w in enumerate([z.kamera, z.teil, f"{z.minuten:.1f}",
+                                   "–" if z.ppm is None else f"{z.ppm:+.0f}",
+                                   "–" if z.rest_ms is None else f"{z.rest_ms:.1f}", str(z.fenster)]):
+                tab.setItem(r, c, QTableWidgetItem(w))
+        v.addWidget(tab, 1)
+        einig = gemeinsam is not None and spanne <= max(60.0, 0.3 * abs(gemeinsam))
+        if gemeinsam is None:
+            text = "Keine Kamera lang genug messbar – kein Angleich möglich."
+        elif abs(gemeinsam) < 20:
+            text = f"Keine nennenswerte Drift ({gemeinsam:+.0f} ppm). Nichts zu tun."
+        elif einig:
+            sek = abs(gemeinsam) * 1e-6 * 3600
+            text = (f"Die Kameras wandern gemeinsam um {gemeinsam:+.0f} ppm (Spannweite {spanne:.0f} ppm) – "
+                    f"das spricht für die Uhr des Pultrekorders, etwa {sek:.2f} s pro Stunde. Angleichen spielt den "
+                    f"Pultton minimal schneller bzw. langsamer ab; alle Lagen, Schnitte und Marker werden "
+                    f"mitskaliert, automatisch platzierte Clips neu eingemessen.")
+        else:
+            text = (f"Die Kameras sind sich uneinig (Spannweite {spanne:.0f} ppm um {gemeinsam:+.0f} ppm). "
+                    f"Ein gemeinsamer Angleich hilft dann nicht sicher – einzelne Kameras prüfen.")
+        l = QLabel(text)
+        l.setWordWrap(True)
+        v.addWidget(l)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        if gemeinsam is not None and abs(gemeinsam) >= 20:
+            ok = bb.addButton(f"Pultton um {gemeinsam:+.0f} ppm angleichen", QDialogButtonBox.AcceptRole)
+            ok.setEnabled(True)
+            ok.setDefault(einig)
+        bb.button(QDialogButtonBox.Cancel).setText("Schließen")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
 
 
 class SyncBericht(QDialog):

@@ -30,4 +30,4 @@ def test_mosaik_synchron(projekt):
             if t is None:
                 assert kam != k.name, (frame, k.name)
             else:
-                assert (kam, nr) == (k.name, frame - t.versatz_frames(projekt.fps)), (frame, k.name)
+                assert (kam, nr) == (k.name, t.beginn + frame - t.versatz_frames(projekt.fps)), (frame, k.name)

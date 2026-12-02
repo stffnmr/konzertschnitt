@@ -29,7 +29,7 @@ from . import medien
 RATE = 8000           # Abtastrate für den Sync
 BLOCK = 80            # Proben je Hüllkurvenwert → 100 Hz
 FENSTER = 10.0        # s, Feinfenster
-SUCHE = 0.15          # s, Suchbereich um die Grobschätzung
+SUCHE = 1.0           # s, Suchbereich der Feinfenster um die Grobschätzung (Drift bis ~1 s je Hälfte)
 PAUSE_GESCHAETZT = 2.0   # s, Abstand zwischen Pultton-Teilen ohne jede Messung
 
 
@@ -60,6 +60,8 @@ class SyncErgebnis:
             w.append(f"Feinfenster streuen um {self.streuung_ms:.1f} ms (Drift oder falsche Stelle?)")
         if self.fenster < 2:
             w.append("zu wenig verwertbare Fenster")
+        if abs(self.drift_ppm) > 100:
+            w.append(f"Drift {self.drift_ppm:+.0f} ppm – Material › Pultton-Drift prüfen")
         return w
 
 
@@ -197,12 +199,15 @@ def _auswerten(master, ton, lag_env, guete):
     if feine:
         lags = np.array([l for _, l in feine], dtype=float)
         median = float(np.median(lags))
-        streuung = float(np.max(np.abs(lags - median))) / RATE * 1000
         if len(feine) >= 3:
+            # Gleichmäßige Drift ist kein Messfehler: Streuung um die Driftgerade
             pos = np.array([s for s, _ in feine], dtype=float)
-            drift = float(np.polyfit(pos, lags, 1)[0]) * 1e6
+            steigung, achse = np.polyfit(pos, lags, 1)
+            drift = float(steigung) * 1e6
+            streuung = float(np.max(np.abs(lags - (steigung * pos + achse)))) / RATE * 1000
         else:
             drift = 0.0
+            streuung = float(np.max(np.abs(lags - median))) / RATE * 1000
     else:
         median, streuung, drift = float(lag_env * BLOCK), float("nan"), 0.0
     t = median / RATE
@@ -279,8 +284,8 @@ def master_vorschlaege(projekt, teile, meldung=print):
                 continue
             e = next(iter(kandidaten(ton, k_ton, 1)), None)
             if e and verlaesslich(e, fps):
-                # Kamera beginnt bei kt.versatz (Master) und bei e.versatz (in diesem Teil)
-                schaetzungen.append(kt.versatz - e.versatz)
+                # Kamera beginnt bei kt.versatz (Master) und bei e.versatz (in diesem Teil, ohne Tempo-Angleich)
+                schaetzungen.append(kt.versatz - e.versatz / projekt.master.tempo)
                 belege.append(e)
         if schaetzungen:
             werte = np.array(schaetzungen)
@@ -322,11 +327,14 @@ def master_schreiben(projekt, meldung=print):
             namen.append(f"[s{n}]")
             pos = start
         weg = pos - start
-        laenge = int(round(t.dauer * rate))
+        laenge = int(round(t.dauer / m.tempo * rate))
         if weg >= laenge:
             continue
         eingaben += ["-i", str(projekt.datei(t.datei))]
-        graph.append(f"[{len(eingaben) // 2 - 1}:a:0]aresample={rate},aformat=sample_fmts=s32:channel_layouts=stereo,"
+        # Tempo-Angleich (Uhr des Pultrekorders): schneller/langsamer abspielen, Tonhöhe minimal mit
+        tempo = f"asetrate={t.abtastrate * m.tempo:.6f}," if m.tempo != 1.0 else ""
+        graph.append(f"[{len(eingaben) // 2 - 1}:a:0]{tempo}aresample={rate},"
+                     f"aformat=sample_fmts=s32:channel_layouts=stereo,"
                      f"atrim=start_sample={weg},asetpts=N/SR/TB[t{n}]")
         namen.append(f"[t{n}]")
         pos = start + laenge
@@ -412,6 +420,102 @@ def cache_ordner(projekt):
 
 def _huellkurve_speichern(projekt, env):
     np.save(cache_ordner(projekt) / "master_huellkurve.npy", env)
+
+
+@dataclass
+class DriftZeile:
+    kamera: str
+    teil: str
+    minuten: float
+    ppm: float | None          # Steigung des Versatzes; None = nicht messbar
+    rest_ms: float | None      # Abweichung der Fenster von der Geraden
+    fenster: int
+
+
+def drift_messen(projekt, meldung=print, fortschritt=None):
+    """Drift jedes platzierten Kameraclips gegen den Pultton: wie stark der
+    Versatz über die Länge wandert. Gibt (Zeilen, gemeinsame ppm oder None,
+    Spannweite ppm) zurück. Liest nur."""
+    from . import analyse
+    fps = float(projekt.fps)
+    if master_noetig(projekt):
+        master_schreiben(projekt, meldung)
+    meldung("Pultton dekodieren …")
+    master = MasterTon(projekt.datei(projekt.master.datei))
+    lager = TonLager(projekt)
+    teile = [(k, t) for k in projekt.kameras for t in k.teile if t.versatz is not None]
+    zeilen = []
+    for n, (k, t) in enumerate(teile):
+        meldung(f"  {k.name}: {t.name} …")
+        ton = lager.ton(t)
+        punkte = []
+        if ton is not None:
+            for sek, v in analyse.tonverlauf(master, ton, fps):
+                if v is None:
+                    continue
+                s = int(sek * RATE)
+                stueck = ton[s: s + int(analyse.FENSTER_S * RATE)]
+                feine = fein(master.ton, stueck, int(round((v + sek) * RATE)))
+                if feine:                                     # genauer als die 10-ms-Hüllkurve
+                    v = float(np.median([l for _, l in feine])) / RATE - sek
+                punkte.append((sek, v))
+        ppm = rest = None
+        if len(punkte) >= 5:
+            # nur das längste Stück ohne Sprung (Takes) auswerten
+            stuecke, aktuell = [], [punkte[0]]
+            for a, b in zip(punkte, punkte[1:]):
+                if abs(b[1] - a[1]) > analyse.SPRUNG_S:
+                    stuecke.append(aktuell)
+                    aktuell = []
+                aktuell.append(b)
+            stuecke.append(aktuell)
+            laengstes = max(stuecke, key=len)
+            if len(laengstes) >= 5:
+                x = np.array([p[0] for p in laengstes])
+                y = np.array([p[1] for p in laengstes])
+                steigung, achse = np.polyfit(x, y, 1)
+                ppm = float(steigung * 1e6)
+                rest = float(np.std(y - (steigung * x + achse)) * 1000)
+        zeilen.append(DriftZeile(k.name, t.name, t.frames / fps / 60, ppm, rest, len(punkte)))
+        if fortschritt:
+            fortschritt((n + 1) / len(teile))
+    werte = [z.ppm for z in zeilen if z.ppm is not None and z.minuten >= 2]
+    if not werte:
+        return zeilen, None, None
+    return zeilen, float(np.median(werte)), float(max(werte) - min(werte))
+
+
+def tempo_angleichen(projekt, drift, meldung=print):
+    """Pultton um ``drift`` angleichen, neu schreiben und automatisch
+    platzierte Kameraclips nahe ihrer Lage neu einmessen (ihr bisheriger
+    Versatz war ein Mittelwert über den driftenden Verlauf). Von Hand
+    ausgerichtete Clips werden nur mitskaliert. Gibt Meldungszeilen zurück."""
+    fps = float(projekt.fps)
+    projekt.tempo_angleichen(drift)
+    master_schreiben(projekt, meldung)
+    master = MasterTon(projekt.datei(projekt.master.datei))
+    _huellkurve_speichern(projekt, master.env)
+    lager = TonLager(projekt)
+    zeilen = [f"Pultton um {drift * 1e6:+.0f} ppm angeglichen (Tempo {projekt.master.tempo:.6f})"]
+    for k in projekt.kameras:
+        for t in k.teile:
+            if t.versatz is None:
+                continue
+            if (t.sync or {}).get("methode") != "auto":
+                zeilen.append(f"  {k.name}: {t.name} von Hand ausgerichtet – nur mitskaliert, bitte prüfen")
+                continue
+            kand = [e for e in kandidaten(master, lager.ton(t)) if verlaesslich(e, fps) and abs(e.versatz - t.versatz) < 1.0]
+            if not kand:
+                zeilen.append(f"  {k.name}: {t.name} ließ sich nicht neu einmessen – mitskaliert, bitte prüfen")
+                continue
+            e = kand[0]
+            alt = t.versatz
+            t.versatz = e.versatz
+            t.sync = {**e.als_dict(), "methode": "auto"}
+            zeilen.append(f"  {k.name}: {t.name} neu eingemessen ({(e.versatz - alt) * 1000:+.0f} ms)")
+    for z in zeilen:
+        meldung(z)
+    return zeilen
 
 
 def teil_huellkurve(projekt, teil):

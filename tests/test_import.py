@@ -160,3 +160,25 @@ def test_folgedateien_buendig(material, tmp_path):
 
 def test_altes_projekt_laden(projekt):
     assert len(projekt.master.teile) == 1 and projekt.master.teile[0].versatz == 0.0
+
+
+def test_pultton_drift_messen_und_angleichen(material, tmp_path):
+    """Pultrekorder-Uhr läuft 1000 ppm schneller: Kameras zeigen das gemeinsam,
+    nach dem Angleich liegen alle Clips wieder richtig und driften nicht mehr."""
+    ordner, wahrheit = material
+    pult = tmp_path / "pult_drift.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(ordner / "Mischpult.wav"), "-af",
+                    f"asetrate={48000 / 1.001:.6f},aresample=48000", str(pult)], check=True)
+    p = Projekt.neu(pult, _kameras(ordner), basis=tmp_path, meldung=lambda *_: None)
+    p.pfad = tmp_path / "projekt.json"
+    sync.projekt_synchronisieren(p, meldung=lambda *_: None)
+    p.schneiden(2500, "Stativ")
+    zeilen, gemeinsam, spanne = sync.drift_messen(p, meldung=lambda *_: None)
+    assert gemeinsam == pytest.approx(1000, abs=150) and spanne < 200, zeilen
+    sync.tempo_angleichen(p, gemeinsam * 1e-6, meldung=lambda *_: None)
+    assert p.schnitt[1].ab == pytest.approx(2500 / (1 + gemeinsam * 1e-6), abs=1)
+    wahr = _wahre_versaetze(wahrheit)
+    for k in p.kameras:
+        assert k.teile[0].versatz == pytest.approx(wahr[k.name], abs=0.01), k.name
+    _, rest, _ = sync.drift_messen(p, meldung=lambda *_: None)
+    assert abs(rest) < 150

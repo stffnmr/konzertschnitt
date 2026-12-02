@@ -16,13 +16,13 @@ def _ffmpeg(*args):
 def dateien(material, tmp_path_factory):
     ordner, _ = material
     ziel = tmp_path_factory.mktemp("analyse")
-    # Zwei Takes in einer Datei: Hand Bild 0–999, dann Stativ Bild 1000–1999 (andere Stelle im Konzert)
+    # Zwei Takes in einer Datei: Hand Bild 0–1599, dann Stativ Bild 1000–2599 (andere Stelle im Konzert)
     takes = ziel / "Takes.mp4"
     _ffmpeg("-i", ordner / "Hand_H1.ts", "-i", ordner / "Stativ.MTS", "-filter_complex",
-            "[0:v]trim=start_frame=0:end_frame=1000,setpts=PTS-STARTPTS[v0];"
-            "[0:a]aresample=async=1:first_pts=0,atrim=end=40,asetpts=PTS-STARTPTS[a0];"   # Ton beginnt 99 ms nach dem Bild → vorn Stille
-            "[1:v]trim=start_frame=1000:end_frame=2000,setpts=PTS-STARTPTS,negate[v1];"
-            "[1:a]atrim=start=40.005:end=80.005,asetpts=PTS-STARTPTS[a1];"   # Bild beginnt 5 ms nach dem Ton
+            "[0:v]trim=start_frame=0:end_frame=1600,setpts=PTS-STARTPTS[v0];"
+            "[0:a]aresample=async=1:first_pts=0,atrim=end=64,asetpts=PTS-STARTPTS[a0];"   # Ton beginnt 99 ms nach dem Bild → vorn Stille
+            "[1:v]trim=start_frame=1000:end_frame=2600,setpts=PTS-STARTPTS,negate[v1];"
+            "[1:a]atrim=start=40.005:end=104.005,asetpts=PTS-STARTPTS[a1];"   # Bild beginnt 5 ms nach dem Ton
             "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]",
             "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", takes)
     # Eine Aufnahme in zwei Dateien zerlegt (Zeitstempel beginnen jeweils neu)
@@ -31,6 +31,19 @@ def dateien(material, tmp_path_factory):
     _ffmpeg("-ss", "70", "-i", ordner / "Seite_H1.mp4", "-c:v", "libx264", "-preset", "veryfast",
             "-c:a", "aac", b)
     return ordner, takes, a, b
+
+
+def test_tonverlauf_ausreisser_und_drift():
+    """Wie bei der Volkstheater-Kamera rechts: Drift und einzelne Fehltreffer → kein Take."""
+    verlauf = [(t, -2.44 + 230e-6 * t) for t in range(0, 3000, 15)]
+    verlauf[20] = (verlauf[20][0], 2638.07)                  # einzelner Fehltreffer
+    verlauf[40] = (verlauf[40][0], None)
+    verlauf[90] = (verlauf[90][0], 1558.45)
+    assert analyse.tonspruenge(verlauf) == []
+    # echter Take: neue Lage über mehrere Fenster
+    verlauf += [(t, 15.7) for t in range(3000, 3200, 15)]
+    (von, bis, sprung), = analyse.tonspruenge(verlauf)
+    assert sprung == pytest.approx(15.7 + 2.44 - 230e-6 * 2985, abs=0.01)
 
 
 def test_spruenge_finden():
@@ -45,7 +58,7 @@ def test_takes_in_einer_datei(dateien, tmp_path):
     p.pfad = tmp_path / "p.json"
     (b,) = analyse.analysieren(p, [(p.kameras[0], p.kameras[0].teile[0])], meldung=lambda *_: None)
     sicher = [x for x in b.funde if x.sicher]
-    assert len(sicher) == 1 and abs(sicher[0].frame - 1000) <= 1, b.funde
+    assert len(sicher) == 1 and abs(sicher[0].frame - 1600) <= 1, b.funde
     assert "Ton springt" in sicher[0].grund and "Bildwechsel" in sicher[0].grund
     assert b.zusammenfassung == "enthält vermutlich 2 Takes"
     # Anwenden: zwei Teil-Clips im Korb, jeder passt an seine Stelle

@@ -64,7 +64,7 @@ class Korb(QWidget):
         for zeile in ((f.a_import, f.a_analysieren),
                       (f.a_passend, f.a_alles_auto),
                       (f.a_vorschlag_ok, f.a_vorschlag_weiter, f.a_vorschlag_weg),
-                      (f.a_ausrichten, f.a_zurueck_korb)):
+                      (f.a_ausrichten, f.a_zurueck_korb), (f.a_drift,)):
             h = QHBoxLayout()
             for akt in zeile:
                 b = QPushButton(akt.iconText())

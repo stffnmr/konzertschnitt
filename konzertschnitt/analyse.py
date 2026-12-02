@@ -27,9 +27,10 @@ from . import medien, sync
 from .projekt import Teil
 
 SZENE = 0.35          # Schwelle für harte Bildwechsel (ffmpeg scene 0…1); Schwenks fängt die Tonprüfung ab
-FENSTER_S = 30.0      # Tonverlauf: Fensterlänge (kürzer wird die Messung unsicher)
+FENSTER_S = 45.0      # Tonverlauf: Fensterlänge (kürzer wird die Messung bei Saalton unsicher)
 SCHRITT_S = 10.0      # Tonverlauf: Abstand der Fenster
 SPRUNG_S = 0.12       # Versatz ändert sich um mehr → Take-Grenze
+DRIFT_MAX = 5e-4      # so viel darf der Versatz je Sekunde wandern (Uhren-Drift), ohne als Sprung zu gelten
 FANG_S = 6.0          # Tonsprung und Bildwechsel so nah → dieselbe Stelle
 
 
@@ -132,19 +133,33 @@ def tonverlauf(master, ton, fps):
     return aus
 
 
-def tonspruenge(verlauf):
-    """[(sek_von, sek_bis, sprung_s)] zwischen zwei verlässlichen Fenstern."""
-    gueltig = [(t, v) for t, v in verlauf if v is not None]
+def laeufe(verlauf):
+    """Bestätigte Abschnitte des Tonverlaufs: mindestens zwei aufeinanderfolgende
+    gültige Fenster mit passendem Versatz (Drift erlaubt). Einzelne Treffer,
+    die zu keinem Nachbarn passen, sind bei Saalton oft falsch und zählen nicht."""
+    gruppen = []
+    for t, v in ((t, v) for t, v in verlauf if v is not None):
+        if gruppen:
+            t0, v0 = gruppen[-1][-1]
+            if abs(v - v0) <= SPRUNG_S + DRIFT_MAX * (t - t0):
+                gruppen[-1].append((t, v))
+                continue
+        gruppen.append([(t, v)])
+    bestaetigt = [g for g in gruppen if len(g) >= 2]
+    # gleiche Lage, nur durch Ausreißer unterbrochen → zusammenfassen
     aus = []
-    # Ausreißer: ein einzelnes Fenster, das weder zum Vorgänger noch zum Nachfolger passt
-    sauber = [x for i, x in enumerate(gueltig)
-              if not (0 < i < len(gueltig) - 1 and abs(x[1] - gueltig[i - 1][1]) > SPRUNG_S
-                      and abs(x[1] - gueltig[i + 1][1]) > SPRUNG_S
-                      and abs(gueltig[i - 1][1] - gueltig[i + 1][1]) <= SPRUNG_S)]
-    for (t0, v0), (t1, v1) in zip(sauber, sauber[1:]):
-        if abs(v1 - v0) > SPRUNG_S:
-            aus.append((t0 + FENSTER_S / 2, t1 + FENSTER_S / 2, v1 - v0))
+    for g in bestaetigt:
+        if aus and abs(g[0][1] - aus[-1][-1][1]) <= SPRUNG_S + DRIFT_MAX * (g[0][0] - aus[-1][-1][0]):
+            aus[-1] += g
+        else:
+            aus.append(g)
     return aus
+
+
+def tonspruenge(verlauf):
+    """[(sek_von, sek_bis, sprung_s)] zwischen zwei bestätigten Abschnitten."""
+    l = laeufe(verlauf)
+    return [(a[-1][0] + FENSTER_S / 2, b[0][0] + FENSTER_S / 2, b[0][1] - a[-1][1]) for a, b in zip(l, l[1:])]
 
 
 # ---------- Bericht ----------
@@ -211,9 +226,8 @@ def analysieren(projekt, teile, meldung=print, fortschritt=None):
 
 
 def _ton_laeuft_durch(verlauf, sek):
-    vor = [v for t, v in verlauf if v is not None and t + FENSTER_S <= sek + 1]
-    nach = [v for t, v in verlauf if v is not None and t >= sek - 1]
-    return bool(vor and nach and abs(vor[-1] - nach[0]) <= SPRUNG_S)
+    """Liegt die Stelle mitten in einem bestätigten Abschnitt (Ton läuft durch)?"""
+    return any(g[0][0] + FENSTER_S / 2 <= sek <= g[-1][0] + FENSTER_S / 2 for g in laeufe(verlauf))
 
 
 def _anschluesse(projekt, berichte, fps):
@@ -230,8 +244,9 @@ def _anschluesse(projekt, berichte, fps):
             b.anschluss = f"schließt lückenlos an {a.name} an (Zeitstempel)"
             b.zusammen = True
             continue
-        va = [v for _, v in vor.verlauf if v is not None]
-        vc = [v for _, v in b.verlauf if v is not None]
+        la, lc = laeufe(vor.verlauf), laeufe(b.verlauf)
+        va = [v for _, v in la[-1]] if la else []
+        vc = [v for _, v in lc[0]] if lc else []
         if va and vc:
             # Master-Zeit des Dateiendes von A gegen Master-Zeit des Anfangs von C
             luecke = vc[0] - (va[-1] + a.frames / fps)
