@@ -133,10 +133,11 @@ def tonverlauf(master, ton, fps):
     return aus
 
 
-def laeufe(verlauf):
-    """Bestätigte Abschnitte des Tonverlaufs: mindestens zwei aufeinanderfolgende
-    gültige Fenster mit passendem Versatz (Drift erlaubt). Einzelne Treffer,
-    die zu keinem Nachbarn passen, sind bei Saalton oft falsch und zählen nicht."""
+def laeufe(verlauf, streng=True):
+    """Bestätigte Abschnitte des Tonverlaufs: aufeinanderfolgende gültige
+    Fenster mit passendem Versatz (Drift erlaubt), die mindestens eine
+    Fensterlänge auseinanderliegen. Einzelne Treffer sind bei Saalton oft
+    falsch und zählen nicht."""
     gruppen = []
     for t, v in ((t, v) for t, v in verlauf if v is not None):
         if gruppen:
@@ -145,7 +146,9 @@ def laeufe(verlauf):
                 gruppen[-1].append((t, v))
                 continue
         gruppen.append([(t, v)])
-    bestaetigt = [g for g in gruppen if len(g) >= 2]
+    # bestätigt nur durch Fenster, die sich nicht überlappen – sonst „bestätigt“
+    # ein Fehltreffer sich selbst im Nachbarfenster mit demselben Ton
+    bestaetigt = [g for g in gruppen if g[-1][0] - g[0][0] >= (FENSTER_S if streng else 0.1)]
     # gleiche Lage, nur durch Ausreißer unterbrochen → zusammenfassen
     aus = []
     for g in bestaetigt:
@@ -244,7 +247,9 @@ def _anschluesse(projekt, berichte, fps):
             b.anschluss = f"schließt lückenlos an {a.name} an (Zeitstempel)"
             b.zusammen = True
             continue
-        la, lc = laeufe(vor.verlauf), laeufe(b.verlauf)
+        # für den Anschluss-Hinweis reichen zur Not auch überlappende Fenster (kurze Dateien)
+        la = laeufe(vor.verlauf) or laeufe(vor.verlauf, streng=False)
+        lc = laeufe(b.verlauf) or laeufe(b.verlauf, streng=False)
         va = [v for _, v in la[-1]] if la else []
         vc = [v for _, v in lc[0]] if lc else []
         if va and vc:
