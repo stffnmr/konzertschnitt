@@ -9,16 +9,14 @@ Zweistufig, damit es auch mit wenig RAM über zwei Stunden funktioniert:
    gegen den Master (8 kHz) korrelieren. Genauigkeit < 1 ms. Die Streuung
    der Fenster zeigt Drift oder Fehlzuordnung an.
 
-Pultton in mehreren Teilen (``master_zusammensetzen``): Jeder Kamerateil wird
-gegen jeden Pultton-Teil synchronisiert. Ein Kamerateil, der über eine
-Trennstelle läuft, liefert den genauen Abstand der beiden Pultton-Teile
-(lückenlos, Lücke oder Überlappung). Ohne überbrückende Kamera hilft der
-BWF-Zeitstempel der WAV-Datei, sonst wird mit kurzer Pause geschätzt – dann
-hängt im Bild ohnehin nichts über die Stelle hinweg zusammen. Die Teile
-werden zu einer WAV in ``Arbeitsdateien/`` verschmolzen (Lücken still).
+Ergebnis sind **Vorschläge** (``vorschlaege``): bis zu drei Kandidaten je
+Clip, die die GUI anzeigt und erst auf Bestätigung platziert. Pultton-Teile
+im Korb werden über bereits platzierte Kameras gefunden, die über sie laufen
+(``master_vorschlaege``). ``master_schreiben`` verschmilzt die platzierten
+Pultton-Teile zu einer WAV (Lücken still). ``projekt_synchronisieren`` (für
+``ks sync``) übernimmt die besten verlässlichen Vorschläge auf freie Plätze.
 """
 
-import math
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,9 +41,15 @@ class SyncErgebnis:
     streuung_ms: float        # max. Abweichung der Feinfenster vom Median
     drift_ppm: float          # Steigung der Feinfenster
     fenster: int              # Zahl verwertbarer Feinfenster
+    bezug: float = 0.0        # projekt.verschoben beim Messen – Lage gilt für diesen Stand
+
+    def lage(self, projekt):
+        """Vorgeschlagene Lage, umgerechnet auf den aktuellen Stand (falls das
+        Projekt seit der Messung nach hinten gerückt ist)."""
+        return self.versatz + projekt.verschoben - self.bezug
 
     def als_dict(self):
-        return {k: round(v, 6) if isinstance(v, float) else v for k, v in self.__dict__.items()}
+        return {k: round(v, 6) if isinstance(v, float) else v for k, v in self.__dict__.items() if k != "bezug"}
 
     def warnungen(self, fps):
         w = []
@@ -130,21 +134,65 @@ def fein(master_ton, teil_ton, grob_lag):
 
 
 class MasterTon:
-    """Master einmal dekodieren, dann beliebig viele Teile synchronisieren."""
+    """Pultton einmal dekodieren, dann beliebig viele Teile synchronisieren."""
 
     def __init__(self, pfad):
         self.ton = medien.ton_laden(pfad, RATE)
         self.env = huellkurve(self.ton)
 
 
-def teil_synchronisieren(master: MasterTon, pfad, info: medien.MedienInfo | None = None,
-                         ton=None) -> SyncErgebnis:
-    info = info or medien.untersuchen(pfad)
-    if not info.hat_audio:
-        raise ValueError(f"{pfad}: keine Tonspur – nur manueller Sync möglich")
-    if ton is None:
-        ton = medien.ton_laden(pfad, RATE)
-    lag_env, guete = grob(master.env, huellkurve(ton))
+class TonLager:
+    """Kameraton je Datei einmal dekodieren (für Teil-Clips derselben Datei)."""
+
+    def __init__(self, projekt):
+        self.p = projekt
+        self._daten = {}
+
+    def ton(self, teil):
+        """Ton eines Kamerateils ab seinem ersten Bild (Probe 0 = Bild ``beginn``)."""
+        pfad = self.p.datei(teil.datei)
+        if pfad not in self._daten:
+            info = medien.untersuchen(pfad)
+            if not info.hat_audio:
+                self._daten[pfad] = (info, None)
+            else:
+                self._daten[pfad] = (info, medien.ton_laden(pfad, RATE))
+        info, ton = self._daten[pfad]
+        if ton is None:
+            return None
+        fps = float(self.p.fps)
+        start = int(round(((info.video_start or 0.0) - (info.audio_start or 0.0) + teil.beginn / fps) * RATE))
+        laenge = int(round(teil.frames / fps * RATE))
+        if start < 0:
+            return np.concatenate([np.zeros(-start, np.float32), ton[: max(0, laenge + start)]])
+        return ton[start: start + laenge]
+
+
+def _grob_kandidaten(master_env, teil_env, n):
+    """Wie ``grob``, aber die n besten, mindestens 2 s auseinanderliegenden Lagen."""
+    a, b = _merkmal(master_env), _merkmal(teil_env)
+    c = signal.correlate(a, b, mode="full", method="fft")
+    ueberlapp = signal.correlate(np.ones_like(a), np.ones_like(b), mode="full", method="fft")
+    mindest = min(len(b), len(a)) * 0.3
+    c = np.where(ueberlapp > mindest, c / np.maximum(ueberlapp, 1), -np.inf)
+    endlich = c[np.isfinite(c)]
+    streu = endlich.std() if len(endlich) else 1.0
+    gipfel = []
+    rest = c.copy()
+    for _ in range(n + 1):
+        i = int(np.argmax(rest))
+        if not np.isfinite(rest[i]):
+            break
+        gipfel.append((i, rest[i]))
+        rest[max(0, i - 200): i + 200] = -np.inf
+    aus = []
+    for j, (i, wert) in enumerate(gipfel[:n]):
+        naechster = gipfel[j + 1][1] if j + 1 < len(gipfel) else 0.0
+        aus.append((i - (len(b) - 1), float((wert - naechster) / (streu + 1e-9))))
+    return aus
+
+
+def _auswerten(master, ton, lag_env, guete):
     feine = fein(master.ton, ton, lag_env * BLOCK)
     if feine:
         lags = np.array([l for _, l in feine], dtype=float)
@@ -157,10 +205,31 @@ def teil_synchronisieren(master: MasterTon, pfad, info: medien.MedienInfo | None
             drift = 0.0
     else:
         median, streuung, drift = float(lag_env * BLOCK), float("nan"), 0.0
-    ton_versatz = median / RATE
-    versatz = ton_versatz + ((info.video_start or 0.0) - (info.audio_start or 0.0))
-    return SyncErgebnis(versatz=versatz, ton_versatz=ton_versatz, guete=guete,
-                        streuung_ms=streuung, drift_ppm=drift, fenster=len(feine))
+    t = median / RATE
+    return SyncErgebnis(versatz=t, ton_versatz=t, guete=guete, streuung_ms=streuung,
+                        drift_ppm=drift, fenster=len(feine))
+
+
+def kandidaten(master: MasterTon, ton, n=3):
+    """Bis zu n mögliche Lagen eines Tons im Master, beste zuerst. ``versatz``
+    ist die Master-Zeit der ersten Probe."""
+    if ton is None or len(ton) < RATE:
+        return []
+    return [_auswerten(master, ton, lag, g) for lag, g in _grob_kandidaten(master.env, huellkurve(ton), n)]
+
+
+def teil_synchronisieren(master: MasterTon, pfad, info: medien.MedienInfo | None = None,
+                         ton=None) -> SyncErgebnis:
+    """Ganze Datei (ab dem ersten Videobild) gegen den Master – beste Lage."""
+    info = info or medien.untersuchen(pfad)
+    if not info.hat_audio:
+        raise ValueError(f"{pfad}: keine Tonspur – nur manueller Sync möglich")
+    if ton is None:
+        ton = medien.ton_laden(pfad, RATE)
+    lag_env, guete = grob(master.env, huellkurve(ton))
+    e = _auswerten(master, ton, lag_env, guete)
+    e.versatz = e.ton_versatz + ((info.video_start or 0.0) - (info.audio_start or 0.0))
+    return e
 
 
 def verlaesslich(e: SyncErgebnis, fps):
@@ -168,121 +237,78 @@ def verlaesslich(e: SyncErgebnis, fps):
 
 
 def master_noetig(projekt):
-    """Müssen Pultton-Teile (neu) angeordnet und verschmolzen werden?"""
-    m = projekt.master
-    if any(t.versatz is None for t in m.teile):
-        return True
-    return len(m.teile) > 1 and not projekt.datei(m.datei).exists()
+    """Muss die verschmolzene Pultton-Datei (neu) geschrieben werden?"""
+    return projekt.master_veraltet and any(t.versatz is not None for t in projekt.master.teile)
 
 
-def master_zusammensetzen(projekt, meldung=print):
-    """Pultton-Teile anordnen und zu einer Datei verschmelzen. Kamerateile,
-    die dabei sicher gemessen wurden, bekommen gleich ihren Versatz. Kommt ein
-    Teil vor den bisherigen Anfang, wird das Projekt bildgenau verschoben.
-    Gibt die Kamera-Ergebnisse [(kamera, teil, SyncErgebnis)] zurück."""
-    m = projekt.master
-    teile = m.teile
+def vorschlaege(projekt, teile, meldung=print, fortschritt=None):
+    """Kandidaten für Kamerateile im Korb: {id(teil): [SyncErgebnis …]}.
+    Schreibt vorher den Pultton, falls er veraltet ist."""
+    if master_noetig(projekt):
+        master_schreiben(projekt, meldung)
+    meldung(f"Pultton dekodieren: {Path(projekt.master.datei).name}")
+    master = MasterTon(projekt.datei(projekt.master.datei))
+    _huellkurve_speichern(projekt, master.env)
+    lager = TonLager(projekt)
+    aus = {}
+    for n, t in enumerate(teile):
+        meldung(f"  suche Platz für {t.name} …")
+        aus[id(t)] = kandidaten(master, lager.ton(t))
+        for e in aus[id(t)]:
+            e.bezug = projekt.verschoben
+        if fortschritt:
+            fortschritt((n + 1) / len(teile))
+    return aus
+
+
+def master_vorschlaege(projekt, teile, meldung=print):
+    """Lage von Pultton-Teilen im Korb über platzierte Kameras, die über sie
+    laufen (sonst über BWF-Zeitstempel). {id(teil): [SyncErgebnis …]}."""
     fps = float(projekt.fps)
-    if len(teile) == 1:
-        t = teile[0]
-        t.versatz, t.messung = 0.0, {"methode": "einzig"}
-        m.datei, m.dauer, m.abtastrate, m.dateigroesse = t.datei, t.dauer, t.abtastrate, t.dateigroesse
-        return []
-    meldung(f"Pultton: {len(teile)} Teile dekodieren …")
-    toene = [MasterTon(projekt.datei(t.datei)) for t in teile]
-
-    # Jeder Kamerateil gegen jeden Pultton-Teil
-    kt = [(k, t) for k in projekt.kameras for t in k.teile]
-    treffer = []                       # (kamera, teil, {pultton_index: SyncErgebnis})
-    for k, t in kt:
-        pfad = projekt.datei(t.datei)
-        info = medien.untersuchen(pfad)
-        if not info.hat_audio:
+    lager = TonLager(projekt)
+    kams = [t for k in projekt.kameras for t in k.teile if t.versatz is not None]
+    platziert = [t for t in projekt.master.teile if t.versatz is not None]
+    aus = {}
+    for mt in teile:
+        meldung(f"  suche Platz für Pultton {Path(mt.datei).name} …")
+        ton = MasterTon(projekt.datei(mt.datei))
+        schaetzungen, belege = [], []
+        for kt in kams:
+            k_ton = lager.ton(kt)
+            if k_ton is None:
+                continue
+            e = next(iter(kandidaten(ton, k_ton, 1)), None)
+            if e and verlaesslich(e, fps):
+                # Kamera beginnt bei kt.versatz (Master) und bei e.versatz (in diesem Teil)
+                schaetzungen.append(kt.versatz - e.versatz)
+                belege.append(e)
+        if schaetzungen:
+            werte = np.array(schaetzungen)
+            beste = max(belege, key=lambda e: e.guete)
+            aus[id(mt)] = [SyncErgebnis(versatz=float(np.median(werte)), ton_versatz=float(np.median(werte)),
+                                        guete=beste.guete, streuung_ms=float(np.ptp(werte)) * 1000,
+                                        drift_ppm=0.0, fenster=len(werte), bezug=projekt.verschoben)]
             continue
-        meldung(f"  Übergänge messen mit {k.name}: {Path(t.datei).name} …")
-        ton = medien.ton_laden(pfad, RATE)
-        gut = {}
-        for i, mt in enumerate(toene):
-            e = teil_synchronisieren(mt, pfad, info, ton=ton)
-            if verlaesslich(e, fps):
-                gut[i] = e
-        treffer.append((k, t, gut))
-
-    # Abstände zwischen Pultton-Teilen: lage[j] − lage[i] = ton_i − ton_j
-    paare = {}
-    for k, _, gut in treffer:
-        for i in gut:
-            for j in gut:
-                if i != j:
-                    paare.setdefault((i, j), []).append((gut[i].ton_versatz - gut[j].ton_versatz, k.name))
-    zeit = [medien.zeitstempel(projekt.datei(t.datei)) for t in teile]
-    lage = [None] * len(teile)
-    messung = [None] * len(teile)
-    for start in range(len(teile)):
-        if lage[start] is not None:
-            continue
-        # neue Gruppe ohne Verbindung zu den bisherigen: Zeitstempel oder Pause
-        platziert = [i for i in range(len(teile)) if lage[i] is not None]
-        bezug = next((i for i in platziert if zeit[i] is not None and zeit[start] is not None), None)
-        if not platziert:
-            lage[start], messung[start] = 0.0, {"methode": "bezug"}
-        elif bezug is not None:
-            lage[start] = lage[bezug] + zeit[start] - zeit[bezug]
-            messung[start] = {"methode": "zeitstempel"}
+        z = medien.zeitstempel(projekt.datei(mt.datei))
+        bezug = next(((p, medien.zeitstempel(projekt.datei(p.datei))) for p in platziert), (None, None))
+        if z is not None and bezug[1] is not None:
+            v = bezug[0].versatz + z - bezug[1]
+            aus[id(mt)] = [SyncErgebnis(versatz=v, ton_versatz=v, guete=0.0, streuung_ms=float("nan"),
+                                        drift_ppm=0.0, fenster=0, bezug=projekt.verschoben)]
+            aus[id(mt)][0].zeitstempel = True
         else:
-            ende = max(lage[i] + teile[i].dauer for i in platziert)
-            lage[start] = ende + PAUSE_GESCHAETZT
-            messung[start] = {"methode": "geschätzt"}
-        offen = [start]
-        while offen:
-            i = offen.pop()
-            for j in range(len(teile)):
-                if lage[j] is None and (i, j) in paare:
-                    werte = np.array([w for w, _ in paare[(i, j)]])
-                    lage[j] = lage[i] + float(np.median(werte))
-                    messung[j] = {"methode": "kamera",
-                                  "kameras": sorted({n for _, n in paare[(i, j)]}),
-                                  "streuung_ms": round(float(np.ptp(werte)) * 1000, 3)}
-                    offen.append(j)
-
-    # Lage im Projekt: bisher angeordnete Teile bleiben, wo sie waren; kommt
-    # etwas davor, rückt alles um ganze Bilder nach hinten.
-    alt = next(((i, t.versatz) for i, t in enumerate(teile) if t.versatz is not None), (0, 0.0))
-    roh = [x - lage[alt[0]] + alt[1] for x in lage]
-    bilder = math.ceil(max(0.0, -min(roh)) * fps - 1e-9)
-    verschiebung = bilder / fps
-    if bilder:
-        meldung(f"Pultton beginnt früher – Projekt rückt um {bilder} Bilder nach hinten")
-        projekt.verschieben(bilder)
-    for t, x, mess in zip(teile, roh, messung):
-        t.versatz = x + verschiebung
-        t.messung = mess
-    for f, luecke, methode in projekt.master_uebergaenge():
-        art = "lückenlos" if abs(luecke) < 0.002 else f"Lücke {luecke:.3f} s" if luecke > 0 \
-            else f"Überlappung {-luecke:.3f} s"
-        meldung(f"  Übergang bei {f / fps:.1f} s: {art} ({methode})")
-    _master_schreiben(projekt, meldung)
-
-    # Kamerateile, die schon sicher gemessen sind, gleich setzen
-    ergebnisse = []
-    for k, t, gut in treffer:
-        if t.versatz is not None or not gut:
-            continue
-        i, e = max(gut.items(), key=lambda x: x[1].guete)
-        basis = teile[i].versatz
-        e = SyncErgebnis(versatz=basis + e.versatz, ton_versatz=basis + e.ton_versatz, guete=e.guete,
-                         streuung_ms=e.streuung_ms, drift_ppm=e.drift_ppm, fenster=e.fenster)
-        t.versatz = e.versatz
-        t.sync = {**e.als_dict(), "methode": "auto"}
-        ergebnisse.append((k, t, e))
-    return ergebnisse
+            aus[id(mt)] = []
+    return aus
 
 
-def _master_schreiben(projekt, meldung):
-    """Pultton-Teile zu einer WAV verschmelzen: Lücken still, bei Überlappung
-    gilt der frühere Teil. Probengenau."""
+def master_schreiben(projekt, meldung=print):
+    """Platzierte Pultton-Teile zu einer WAV verschmelzen: vorn und in Lücken
+    Stille, bei Überlappung gilt der frühere Teil. Probengenau."""
     m = projekt.master
-    teile = sorted(m.teile, key=lambda t: t.versatz)
+    if projekt.master_einfach():
+        projekt.master_aktualisieren()
+        return
+    teile = sorted((t for t in m.teile if t.versatz is not None), key=lambda t: t.versatz)
     rate = max(t.abtastrate for t in teile) or 48000
     ziel = projekt.basis / "Arbeitsdateien" / f"Pultton_{projekt.pfad.stem}.wav"
     ziel.parent.mkdir(exist_ok=True)
@@ -306,20 +332,20 @@ def _master_schreiben(projekt, meldung):
         pos = start + laenge
     graph.append(f"{''.join(namen)}concat=n={len(namen)}:v=0:a=1[aus]")
     tmp = ziel.with_suffix(".tmp.wav")
-    meldung(f"Pultton verschmelzen → {ziel.relative_to(projekt.basis)}")
+    meldung(f"Pultton schreiben → {ziel.relative_to(projekt.basis)}")
     subprocess.run([medien.FFMPEG, "-v", "error", "-nostdin", "-y", *eingaben, "-filter_complex", ";".join(graph),
                     "-map", "[aus]", "-c:a", "pcm_s24le", "-rf64", "auto", str(tmp)], check=True)
     tmp.replace(ziel)
     info = medien.untersuchen(ziel)
     m.datei = str(ziel.relative_to(projekt.basis))
     m.dauer, m.abtastrate, m.dateigroesse = info.dauer, info.abtastrate, info.dateigroesse
+    m.geschrieben = projekt.master_stand()
     (cache_ordner(projekt) / "master_huellkurve.npy").unlink(missing_ok=True)
 
 
 def folgeteile_buendig(projekt, meldung=print):
-    """Gesplittete Aufnahmen (z. B. AVCHD 00000/00001.MTS): Schließt ein Teil
-    bis auf ein Bild an den vorigen derselben Kamera an, wird er bündig
-    gesetzt – so entsteht an der Trennstelle weder Lücke noch Doppelbild."""
+    """Gesplittete Aufnahmen: Schließt ein Teil bis auf ein Bild an den
+    vorigen derselben Kamera an, wird er bündig gesetzt."""
     fps = projekt.fps
     for k in projekt.kameras:
         teile = sorted((t for t in k.teile if t.versatz is not None), key=lambda t: t.versatz)
@@ -328,41 +354,53 @@ def folgeteile_buendig(projekt, meldung=print):
             if b.versatz_frames(fps) != ende and abs(b.versatz_frames(fps) - ende) <= 1:
                 b.versatz = float(a.versatz + a.frames / fps)
                 b.sync = {**(b.sync or {}), "folgeteil": True}
-                meldung(f"  {k.name}: {Path(b.datei).name} schließt bündig an {Path(a.datei).name} an")
+                meldung(f"  {k.name}: {b.name} schließt bündig an {a.name} an")
 
 
 def projekt_synchronisieren(projekt, nur_fehlende=True, meldung=print):
-    """Pultton anordnen (falls nötig) und alle (bzw. alle noch nicht
-    synchronen) Kamerateile synchronisieren."""
+    """Für ``ks sync``: alles im Korb so weit wie möglich automatisch
+    platzieren – je Clip der beste verlässliche Vorschlag auf einem freien
+    Platz. Kamera- und Pultton-Teile im Wechsel, bis sich nichts mehr tut.
+    Gibt [(kamera, teil, SyncErgebnis)] der platzierten Kamerateile zurück."""
+    fps = float(projekt.fps)
+    if not nur_fehlende:
+        for k in projekt.kameras:
+            for t in k.teile:
+                t.versatz = None
     ergebnisse = []
-    if not nur_fehlende and len(projekt.master.teile) > 1:
-        for t in projekt.master.teile[1:]:        # neu messen, der erste Teil bleibt der Bezug
-            t.versatz = None
+    while True:
+        bewegt = False
+        kam_korb = [(k, t) for k, t in projekt.im_korb() if k is not None]
+        if kam_korb:
+            vs = vorschlaege(projekt, [t for _, t in kam_korb], meldung)
+            for k, t in kam_korb:
+                e = next((e for e in vs[id(t)] if verlaesslich(e, fps)
+                          and projekt.platz_frei(t, round(e.lage(projekt) * fps))), None)
+                if e is None:
+                    meldung(f"  ⚠ {k.name}: {t.name} – kein sicherer freier Platz gefunden")
+                    continue
+                projekt.platzieren(t, e.lage(projekt), {**e.als_dict(), "methode": "auto"})
+                ergebnisse.append((k, t, e))
+                bewegt = True
+                meldung(f"    {k.name}: {t.name} bei {t.versatz:+.4f} s, Güte {e.guete:.1f}, "
+                        f"Streuung {e.streuung_ms:.2f} ms")
+        pult_korb = [t for k, t in projekt.im_korb() if k is None]
+        if pult_korb:
+            vs = master_vorschlaege(projekt, pult_korb, meldung)
+            for t in pult_korb:
+                e = next((e for e in vs[id(t)] if projekt.platz_frei(t, round(e.lage(projekt) * fps))), None)
+                if e is None:
+                    continue
+                projekt.platzieren(t, e.lage(projekt), {"methode": "zeitstempel" if getattr(e, "zeitstempel", False)
+                                                  else "kamera", "streuung_ms": round(e.streuung_ms, 3)})
+                bewegt = True
+                meldung(f"  Pultton {Path(t.datei).name} bei {t.versatz:.3f} s")
+        if not bewegt:
+            break
     if master_noetig(projekt):
-        ergebnisse += master_zusammensetzen(projekt, meldung)
-    erledigt = {id(t) for _, t, _ in ergebnisse}
-    offen = [(k, t) for k in projekt.kameras for t in k.teile
-             if not (nur_fehlende and t.versatz is not None) and id(t) not in erledigt]
-    if not offen:
-        folgeteile_buendig(projekt, meldung)
-        if not ergebnisse:
-            meldung("Alle Teile sind schon synchron.")
-        return ergebnisse
-    meldung(f"Master dekodieren: {projekt.master.datei}")
-    master = MasterTon(projekt.datei(projekt.master.datei))
-    _huellkurve_speichern(projekt, master.env)
-    for k, t in offen:
-        meldung(f"  {k.name}: {t.datei} …")
-        e = teil_synchronisieren(master, projekt.datei(t.datei))
-        t.versatz = e.versatz
-        t.sync = {**e.als_dict(), "methode": "auto"}
-        ergebnisse.append((k, t, e))
-        frames = t.versatz_frames(projekt.fps)
-        text = f"    Versatz {e.versatz:+.4f} s = Frame {frames:+d}, Güte {e.guete:.1f}, Streuung {e.streuung_ms:.2f} ms, Drift {e.drift_ppm:+.0f} ppm"
-        meldung(text)
-        for w in e.warnungen(float(projekt.fps)):
-            meldung(f"    ⚠ {w}")
-    folgeteile_buendig(projekt, meldung)
+        master_schreiben(projekt, meldung)
+    for t in [t for k, t in projekt.im_korb()]:
+        meldung(f"  ⚠ noch im Korb: {t.name if hasattr(t, 'name') else Path(t.datei).name}")
     return ergebnisse
 
 

@@ -278,7 +278,7 @@ def test_anfasser_ziehen(sichtbar):
     assert f.p.schnitt[1].ab == 1000
 
 
-def test_import_dialog_und_uebernahme(fenster, material):
+def test_import_dialog_und_uebernahme(fenster, material, tmp_path):
     import copy
     from konzertschnitt.gui.hauptfenster import ImportDialog
     f = fenster
@@ -293,7 +293,10 @@ def test_import_dialog_und_uebernahme(fenster, material):
     f.springen(1200)
     f.kamera_ab_hier("Stativ")
     kopie = copy.deepcopy(f.p)
-    kopie.kameras[0].teile.append(copy.deepcopy(kopie.kameras[0].teile[0]))
+    kopie.pfad = tmp_path / "kopie.json"              # nicht das gemeinsame Testprojekt überschreiben
+    neu = copy.deepcopy(kopie.kameras[0].teile[0])
+    neu.versatz = None                                # liegt im Korb
+    kopie.kameras[0].teile.append(neu)
     f._projekt_uebernehmen(kopie, [])
     assert f.p is kopie and not f.rueck and f.p.kamera_bei(1200) == "Stativ"
     assert f.zeitleiste.p is kopie

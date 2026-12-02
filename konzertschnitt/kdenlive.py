@@ -248,9 +248,9 @@ def zeitleiste(projekt, doc, rohspuren=False):
                     continue
                 kid, _, v, a, laenge = doc.quelle(t.datei, k.name)
                 pos = t.versatz_frames(fps) - null
-                kamera_bild[k.name].clip(pos, v, kid, 0, t.frames - 1)
+                kamera_bild[k.name].clip(pos, v, kid, t.beginn, t.beginn + t.frames - 1)
                 if a:
-                    kamera_ton[k.name].clip(pos, a, kid, 0, t.frames - 1)
+                    kamera_ton[k.name].clip(pos, a, kid, t.beginn, t.beginn + t.frames - 1)
         return [master_a, *kamera_ton.values()], list(kamera_bild.values())
 
     bereiche = p.behaltene_bereiche()
@@ -286,7 +286,8 @@ def zeitleiste(projekt, doc, rohspuren=False):
                 kid, _, _, aid, _ = doc.quelle(t.datei, k.name)
                 if not aid:
                     continue
-                c = kamera_ton[k.name].clip(ausgabe + a0 - von, aid, kid, a0 - mb[0], a1 - mb[0] - 1)
+                c = kamera_ton[k.name].clip(ausgabe + a0 - von, aid, kid, t.beginn + a0 - mb[0],
+                                            t.beginn + a1 - mb[0] - 1)
                 if k.lautstaerke_db:
                     c[5].append({"art": "volume", "von": c[3], "bis": c[4], "db": k.lautstaerke_db})
                 kurz = min(halb, (a1 - a0) // 2)
@@ -307,7 +308,8 @@ def zeitleiste(projekt, doc, rohspuren=False):
                 mb = t.master_bereich(fps)
                 ende = min(s_bis, mb[1])
                 kid, _, vid, _, _ = doc.quelle(t.datei, kam)
-                kamera_bild[kam].clip(ausgabe + pos - von, vid, kid, pos - mb[0], ende - mb[0] - 1)
+                kamera_bild[kam].clip(ausgabe + pos - von, vid, kid, t.beginn + pos - mb[0],
+                                      t.beginn + ende - mb[0] - 1)
                 pos = ende
         ausgabe += laenge
         grenzen.append(ausgabe)

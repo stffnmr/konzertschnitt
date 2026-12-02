@@ -12,6 +12,12 @@ festen Versatz zum Master. Geschnitten wird nur über
 
 Clips können dadurch gar nicht aus der Synchronisation geraten. Schnitte
 bleiben auch ohne Kamerawechsel stehen (Vorauswahl beim Sichten).
+
+Material liegt erst im **Korb** (``versatz`` None) und wird bewusst platziert
+(``platzieren``): nie überlappend mit anderen Clips derselben Spur. Ein Kamera-
+clip darf vorn über 0 hinausragen; wird er von Hand vor den Anfang geschoben
+(``vorziehen``), rückt das ganze Projekt nach hinten. Pultton-Teile beginnen
+nie vor 0. Die Zeitachse reicht bis zum Ende des längsten Materials.
 """
 
 import bisect
@@ -23,7 +29,7 @@ from pathlib import Path
 from . import medien
 
 GLEICH = object()                # schneiden(): Kamera nicht ändern
-FORMAT_VERSION = 3              # 2: leere Abschnitte (kamera None), 3: Pultton in Teilen, Teil.quelle
+FORMAT_VERSION = 4              # 2: leere Abschnitte, 3: Pultton in Teilen, 4: Korb, Teil-Clips (beginn)
 
 
 @dataclass
@@ -34,9 +40,15 @@ class Teil:
     video_start: float = 0.0
     audio_start: float | None = None
     dateigroesse: int = 0
-    versatz: float | None = None     # Master-Zeit (s) des ersten Videobilds; None = noch nicht synchron
-    sync: dict = field(default_factory=dict)   # Messwerte des letzten Syncs
+    versatz: float | None = None     # Master-Zeit (s) des ersten Bildes; None = liegt im Korb
+    sync: dict = field(default_factory=dict)   # wie die Lage zustande kam
     quelle: str = ""                 # Originaldatei, falls umverpackt (erkennt doppelten Import)
+    beginn: int = 0                  # erstes Bild in der Datei (Teil-Clip nach „Abschnitte erkennen“)
+
+    @property
+    def name(self):
+        n = Path(self.quelle or self.datei).name
+        return n if not self.beginn and not self.sync.get("abschnitt") else f"{n} [{self.sync.get('abschnitt', '')}]"
 
     def versatz_frames(self, fps):
         return None if self.versatz is None else round(self.versatz * fps)
@@ -77,6 +89,7 @@ class Master:
     lautstaerke_db: float = 0.0
     stumm: bool = False
     teile: list[MasterTeil] = field(default_factory=list)
+    geschrieben: str = ""            # Stand der Teile, aus dem ``datei`` erzeugt wurde
 
 
 @dataclass
@@ -115,6 +128,7 @@ class Projekt:
     anfang_schwarz: bool = True
     ende_schwarz: bool = True
     pfad: Path | None = field(default=None, repr=False, compare=False)
+    verschoben: float = field(default=0.0, repr=False, compare=False)   # Laufzeit: Summe aller Verschiebungen (s)
 
     # ---------- Laden/Speichern ----------
 
@@ -124,8 +138,8 @@ class Projekt:
         kameras: {Name: [Dateien]} – jede Datei wird ein eigener Teil.
         MPEG-TS-Dateien werden nach ``Arbeitsdateien/`` als MKV umverpackt
         (verlustfrei, Originale bleiben unberührt), weil Kdenlive darin nicht
-        bildgenau springt. Mehrere Pultton-Teile werden beim Sync angeordnet
-        und verschmolzen (``sync.master_zusammensetzen``)."""
+        bildgenau springt. Der erste Pultton-Teil legt die Zeitachse fest,
+        alles andere liegt danach im Korb und wird platziert."""
         if isinstance(master_dateien, (str, Path)):
             master_dateien = [master_dateien]
         basis = Path(basis or ".").resolve()
@@ -161,13 +175,12 @@ class Projekt:
                                                 abtastrate=m.abtastrate, dateigroesse=m.dateigroesse))
             bekannt.add(pfad)
             neu += 1
-        if not self.master.datei and self.master.teile:
-            # vorläufig; bei mehreren Teilen ersetzt der Sync das durch die verschmolzene Datei
+        if self.master.teile and all(t.versatz is None for t in self.master.teile):
+            # Der erste Pultton-Teil legt die Zeitachse fest; weitere Teile liegen im Korb.
             t = self.master.teile[0]
-            self.master.datei, self.master.dauer, self.master.abtastrate, self.master.dateigroesse = \
-                t.datei, t.dauer, t.abtastrate, t.dateigroesse
-            if len(self.master.teile) == 1:
-                t.versatz, t.messung = 0.0, {"methode": "einzig"}
+            t.versatz, t.messung = 0.0, {"methode": "bezug"}
+            meldung(f"Zeitachse: {Path(t.datei).name} beginnt bei 0")
+            self.master_aktualisieren()
         bekannt = {self.datei(t.quelle or t.datei) for k in self.kameras for t in k.teile}
         for name, dateien in (kameras or {}).items():
             try:
@@ -202,15 +215,19 @@ class Projekt:
         return neu
 
     def verschieben(self, frames):
-        """Ganzes Projekt um ``frames`` nach hinten schieben (wenn vorn Pultton
-        dazukommt). Kameraversätze rücken um genau dieselbe Zeit mit."""
+        """Ganzes Projekt um ``frames`` nach hinten schieben (wenn vorn Material
+        dazukommt). Alle Lagen rücken um genau dieselbe Zeit mit."""
         if not frames:
             return
         sek = frames / self.fps
+        self.verschoben += float(sek)
         for k in self.kameras:
             for t in k.teile:
                 if t.versatz is not None:
                     t.versatz = float(t.versatz + sek)
+        for t in self.master.teile:
+            if t.versatz is not None:
+                t.versatz = float(t.versatz + sek)
         for a in self.schnitt[1:]:
             a.ab += frames
         for a in self.auslassungen:
@@ -222,6 +239,101 @@ class Projekt:
             self.anfang += frames
         if self.ende is not None:
             self.ende += frames
+        self.master_aktualisieren()
+
+    # ---------- Platzieren (Korb ↔ Zeitachse) ----------
+
+    def spur_von(self, teil):
+        """Kamera (oder None für einen Pultton-Teil), zu der ein Teil gehört."""
+        for k in self.kameras:
+            if any(t is teil for t in k.teile):
+                return k
+        if any(t is teil for t in self.master.teile):
+            return None
+        raise KeyError(teil)
+
+    def _nachbarn(self, teil):
+        """Bereiche (von, bis) in Frames der anderen platzierten Clips derselben Spur."""
+        k = self.spur_von(teil)
+        andere = k.teile if k else self.master.teile
+        aus = []
+        for t in andere:
+            if t is teil or t.versatz is None:
+                continue
+            v = round(t.versatz * self.fps)
+            aus.append((v, v + _laenge(t, self.fps)))
+        return sorted(aus)
+
+    def platz_frei(self, teil, versatz_frames):
+        n = _laenge(teil, self.fps)
+        return all(versatz_frames + n <= von or versatz_frames >= bis for von, bis in self._nachbarn(teil))
+
+    def spielraum(self, teil):
+        """(frühester, spätester) Start in Frames, ohne einen Nachbarn zu
+        überlappen, ausgehend von der aktuellen Lage. None = unbegrenzt
+        (vorn heißt das: das Projekt darf nach hinten rücken)."""
+        v = round(teil.versatz * self.fps)
+        n = _laenge(teil, self.fps)
+        links = max((bis for von, bis in self._nachbarn(teil) if bis <= v), default=None)
+        rechts = min((von for von, bis in self._nachbarn(teil) if von >= v + n), default=None)
+        return links, None if rechts is None else rechts - n
+
+    def platzieren(self, teil, versatz, sync=None, vorziehen=False):
+        """Teil an Master-Zeit ``versatz`` (s) legen bzw. mit None zurück in den
+        Korb. Überlappt er einen Clip derselben Spur, passiert nichts und es
+        kommt ValueError. Beginnt ein Pultton-Teil vor 0 – oder ein Kameraclip
+        mit ``vorziehen`` (von Hand vor den Anfang geschoben) –, rückt das
+        Projekt nach hinten. Gibt die Zahl dieser Bilder zurück."""
+        if versatz is None:
+            teil.versatz = None
+            if isinstance(teil, MasterTeil):
+                self.master_aktualisieren()
+            return 0
+        vf = round(versatz * self.fps)
+        if not self.platz_frei(teil, vf):
+            raise ValueError("Dort liegt in dieser Spur schon etwas")
+        teil.versatz = float(versatz)
+        if sync is not None:
+            if isinstance(teil, MasterTeil):
+                teil.messung = sync
+            else:
+                teil.sync = sync
+        vorn = -vf if vf < 0 and (vorziehen or isinstance(teil, MasterTeil)) else 0
+        self.verschieben(vorn)
+        if isinstance(teil, MasterTeil):
+            self.master_aktualisieren()
+        return vorn
+
+    def im_korb(self):
+        """Alle Teile, die noch nicht platziert sind: [(kamera oder None, teil)]."""
+        return [(None, t) for t in self.master.teile if t.versatz is None] + \
+            [(k, t) for k in self.kameras for t in k.teile if t.versatz is None]
+
+    # ---------- Pultton ----------
+
+    def master_stand(self):
+        """Kennung der platzierten Pultton-Teile – ändert sie sich, muss die
+        verschmolzene Datei neu geschrieben werden."""
+        return ";".join(f"{t.datei}@{t.versatz:.6f}" for t in
+                        sorted((t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz))
+
+    def master_einfach(self):
+        """Ein einziger Pultton-Teil bei 0 → keine verschmolzene Datei nötig."""
+        teile = [t for t in self.master.teile if t.versatz is not None]
+        return len(teile) == 1 and abs(teile[0].versatz) < 1e-9
+
+    def master_aktualisieren(self):
+        """Nach Änderungen an Pultton-Lagen: einfacher Fall direkt, sonst merkt
+        ``master_veraltet`` vor, dass ``sync.master_schreiben`` laufen muss."""
+        if self.master_einfach():
+            t = next(t for t in self.master.teile if t.versatz is not None)
+            m = self.master
+            m.datei, m.dauer, m.abtastrate, m.dateigroesse = t.datei, t.dauer, t.abtastrate, t.dateigroesse
+            m.geschrieben = self.master_stand()
+
+    @property
+    def master_veraltet(self):
+        return self.master_stand() != self.master.geschrieben
 
     def master_uebergaenge(self):
         """Übergänge zwischen Pultton-Teilen: Liste (master_frame, lücke_s,
@@ -242,6 +354,7 @@ class Projekt:
     def als_dict(self):
         d = asdict(self)
         d.pop("pfad")
+        d.pop("verschoben")
         d["fps"] = f"{self.fps.numerator}/{self.fps.denominator}"
         return {"format": FORMAT_VERSION, **d}
 
@@ -272,6 +385,9 @@ class Projekt:
             m = p.master
             m.teile = [MasterTeil(datei=m.datei, dauer=m.dauer, abtastrate=m.abtastrate,
                                   dateigroesse=m.dateigroesse, versatz=0.0, messung={"methode": "einzig"})]
+        if not p.master.geschrieben and p.datei(p.master.datei).exists() and \
+                all(t.versatz is not None for t in p.master.teile):
+            p.master.geschrieben = p.master_stand()      # Format < 4: Datei passt zu den Teilen
         return p
 
     def datei(self, relativ) -> Path:
@@ -286,7 +402,17 @@ class Projekt:
 
     @property
     def master_frames(self):
-        return int(self.master.dauer * self.fps)
+        """Länge der Zeitachse in Frames: bis zum Ende des längsten Materials
+        (Pultton oder platzierte Kamera)."""
+        enden = [int(self.master.dauer * self.fps)]
+        for t in self.master.teile:
+            if t.versatz is not None:
+                enden.append(int((t.versatz + t.dauer) * self.fps))
+        for k in self.kameras:
+            for t in k.teile:
+                if t.versatz is not None:
+                    enden.append(round(t.versatz * self.fps) + t.frames)
+        return max(enden)
 
     @property
     def ende_frame(self):
@@ -535,6 +661,11 @@ class Projekt:
                         # Versatz bezieht sich auf das erste Bild, nicht auf
                         # Zeitstempel – neue Startzeiten sind daher egal.
                         t.video_start, t.audio_start = i.video_start or 0.0, i.audio_start
+
+
+def _laenge(teil, fps):
+    """Länge eines Kamera- oder Pultton-Teils in Frames."""
+    return teil.frames if isinstance(teil, Teil) else int(round(teil.dauer * fps))
 
 
 def _naechster_teilbeginn(projekt, kam, pos, bis):

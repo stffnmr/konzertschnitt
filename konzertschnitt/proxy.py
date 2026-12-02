@@ -28,7 +28,7 @@ def kachel_position(index, anzahl):
 
 def _signatur(projekt):
     daten = [projekt.master.datei, projekt.master.dateigroesse, str(projekt.fps)] + [
-        (k.name, t.datei, t.versatz_frames(projekt.fps), t.dateigroesse)
+        (k.name, t.datei, t.versatz_frames(projekt.fps), t.dateigroesse, t.beginn, t.frames)
         for k in projekt.kameras for t in k.teile]
     return hashlib.sha1(json.dumps(daten).encode()).hexdigest()
 
@@ -64,7 +64,9 @@ def mosaik_erzeugen(projekt, neu=False, fortschritt=None, meldung=print):
                 continue
             eingaben += ["-i", str(projekt.datei(t.datei))]
             v = t.versatz_frames(fps)
-            schnitt = f"trim=start_frame={-v}," if v < 0 else ""
+            erstes = t.beginn + max(0, -v)          # Teil-Clip: ab Bild ``beginn`` der Datei
+            schnitt = f"trim=start_frame={erstes}:end_frame={t.beginn + t.frames}," \
+                if erstes or t.beginn else ""
             start = max(v, 0) / fps
             graph.append(
                 f"[{nr}:v]fps={fps},{schnitt}setpts=PTS-STARTPTS+{float(start):.6f}/TB,"
@@ -72,8 +74,9 @@ def mosaik_erzeugen(projekt, neu=False, fortschritt=None, meldung=print):
             graph.append(f"[{letzte}][k{nr}]overlay={x * kb}:{y * kh}:eof_action=pass:repeatlast=0[b{nr}]")
             letzte = f"b{nr}"
             nr += 1
+    graph.append("[0:a:0]apad[ton]")                # Zeitachse kann länger sein als der Pultton
     befehl = [medien.FFMPEG, "-v", "error", "-nostdin", "-y", *eingaben,
-              "-filter_complex", ";".join(graph), "-map", f"[{letzte}]", "-map", "0:a:0",
+              "-filter_complex", ";".join(graph), "-map", f"[{letzte}]", "-map", "[ton]",
               "-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode", "-crf", "28",
               "-g", str(max(1, round(fps))), "-pix_fmt", "yuv420p",
               "-c:a", "aac", "-b:a", "128k", "-t", f"{float(dauer):.3f}",

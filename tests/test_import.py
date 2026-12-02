@@ -79,22 +79,48 @@ def test_pultton_mit_luecke(material, tmp_path, pultteile):
 
 
 def test_pultton_vorne_nachtraeglich(material, tmp_path, pultteile):
-    """Projekt mit Pultton ab 40 s; dann kommt der Anfang dazu → alles rückt 1000 Bilder nach hinten."""
+    """Projekt mit Pultton ab 60 s; dann kommt der Anfang dazu → alles rückt 1500 Bilder nach hinten."""
     ordner, wahrheit = material
-    p = _neu(ordner, tmp_path, [pultteile["spaet"]])
+    p = _neu(ordner, tmp_path, [pultteile["b"]])
     sync.projekt_synchronisieren(p, meldung=lambda *_: None)
     stativ_vorher = p.kamera("Stativ").teile[0].versatz
     p.schnitt = [Abschnitt(0, None), Abschnitt(500, "Stativ")]
     p.auslassen(700, 800)
     p.material_hinzufuegen([pultteile["a"]], meldung=lambda *_: None)
+    assert [t for _, t in p.im_korb()] == [p.master.teile[1]]          # neuer Pultton liegt im Korb
     sync.projekt_synchronisieren(p, meldung=lambda *_: None)
-    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, None), (1500, "Stativ")]
-    assert (p.auslassungen[0].von, p.auslassungen[0].bis) == (1700, 1800)
-    assert p.kamera("Stativ").teile[0].versatz == pytest.approx(stativ_vorher + 40.0, abs=1e-6)
+    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, None), (2000, "Stativ")]
+    assert (p.auslassungen[0].von, p.auslassungen[0].bis) == (2200, 2300)
+    assert p.kamera("Stativ").teile[0].versatz == pytest.approx(stativ_vorher + 60.0, abs=1e-6)
     wahr = _wahre_versaetze(wahrheit)
     assert p.kamera("Stativ").teile[0].versatz == pytest.approx(wahr["Stativ"], abs=0.002)
-    ueberlapp = [l for _, l, _ in p.master_uebergaenge()]
-    assert ueberlapp[0] == pytest.approx(-20.0, abs=0.001)            # 1a geht bis 60 s, „spät“ ab 40 s
+    (_, luecke, _), = p.master_uebergaenge()
+    assert abs(luecke) < 0.002 and not p.master_veraltet
+
+
+def test_platzieren_ohne_ueberlappung(material, tmp_path):
+    ordner, _ = material
+    p = Projekt.neu(ordner / "Mischpult.wav", {"Hand": [ordner / "Hand_H1.ts", ordner / "Hand_H2.ts"]},
+                    basis=tmp_path, meldung=lambda *_: None)
+    p.pfad = tmp_path / "projekt.json"
+    h1, h2 = p.kamera("Hand").teile
+    assert len(p.im_korb()) == 2
+    assert p.platzieren(h1, 10.0) == 0
+    with pytest.raises(ValueError):
+        p.platzieren(h2, 10.0 + h1.frames / 25 - 0.04)                 # ein Bild Überlappung
+    assert h2.versatz is None
+    p.platzieren(h2, 10.0 + h1.frames / 25)                            # bündig geht
+    assert p.spielraum(h1) == (None, 250)                              # vorn frei, hinten H2
+    p.schneiden(400, "Hand")
+    assert p.platzieren(h1, -1.0) == 0 and h1.versatz == -1.0          # automatisch: darf vorn überstehen
+    assert p.platzieren(h1, -2.0, vorziehen=True) == 50 and h1.versatz == 0.0   # von Hand → alles rückt
+    assert p.schnitt[1].ab == 450 and p.master.teile[0].versatz == pytest.approx(2.0)
+    assert p.master_veraltet                                           # Pultton braucht jetzt Stille vorn
+    sync.master_schreiben(p, meldung=lambda *_: None)
+    assert not p.master_veraltet and p.master.dauer == pytest.approx(2.0 + 150.0, abs=0.01)
+    p.platzieren(h2, None)                                             # zurück in den Korb
+    assert h2 in [t for _, t in p.im_korb()]
+    assert p.master_frames >= (2.0 + 150.0) * 25 - 1
 
 
 def test_kamera_nachtraeglich(material, tmp_path):
