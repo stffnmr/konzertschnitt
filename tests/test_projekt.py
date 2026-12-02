@@ -136,3 +136,14 @@ def test_achse_vorschau(p):
     assert a.stuecke(50, 400) == [(50, 100), (100, 200)]
     assert a.fugen() == [(100, 300)]
     assert Achse(p, vorschau=False).zu_achse(200) == 200
+
+
+def test_sicherungen(p, tmp_path):
+    p.pfad = tmp_path / "konzert.json"
+    p.speichern()                                     # erste Speicherung: noch nichts zu sichern
+    p.schneiden(100, "B")
+    p.speichern()
+    ordner = tmp_path / "konzert.cache" / "sicherungen"
+    assert len(list(ordner.glob("konzert_*.json"))) == 1
+    p.speichern()                                     # innerhalb von 10 min keine weitere
+    assert len(list(ordner.glob("konzert_*.json"))) == 1

@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
 MIME = "application/x-konzertschnitt-teil"     # Ziehen aus dem Korb
 
@@ -889,6 +889,29 @@ class Zeitleiste(QWidget):
             self.kameraGewaehlt.emit(frame, self.p.kameras[i].name)
         elif art == "wiedergabe":
             self.nachHause.emit(frame)
+        elif art == "marker" and (m := self._marker_bei(e.position().x())) is not None:
+            self._marker_umbenennen(m)
+
+    def _marker_bei(self, x):
+        nah = [(abs(self._x(m.bei) - x), n) for n, m in enumerate(self.p.marker)]
+        nah = [x for x in nah if x[0] <= 8]
+        return self.p.marker[min(nah)[1]] if nah else None
+
+    def _marker_umbenennen(self, m):
+        titel, ok = QInputDialog.getText(self, "Lied-Marker", "Titel:", text=m.titel)
+        if ok and titel.strip() and titel.strip() != m.titel:
+            self.vorAenderung.emit()
+            m.titel = titel.strip()
+            self.geaendert.emit()
+
+    def _marker_aendern(self, m, aktion):
+        self.vorAenderung.emit()
+        if aktion == "weg":
+            self.p.marker.remove(m)
+        else:
+            m.bei = self.position
+            self.p.marker.sort(key=lambda x: x.bei)
+        self.geaendert.emit()
 
     def _kopf_klick(self, art, i, x, y):
         if self.ausrichten and art == "kamera" and KOPF - 68 <= x < KOPF - 48:
@@ -910,6 +933,10 @@ class Zeitleiste(QWidget):
 
     def _kontextmenue(self, e, art, i, frame):
         menue = QMenu(self)
+        if art == "marker" and (m := self._marker_bei(e.position().x())) is not None:
+            menue.addAction(f"„{m.titel}“ umbenennen …", lambda: self._marker_umbenennen(m))
+            menue.addAction("An den Abspielkopf verschieben", lambda: self._marker_aendern(m, "hier"))
+            menue.addAction("Lied-Marker löschen", lambda: self._marker_aendern(m, "weg"))
         if art == "kamera":
             name = self.p.kameras[i].name
             menue.addAction(f"„{name}“ in die Wiedergabespur (Abschnitt)",

@@ -182,3 +182,14 @@ def test_pultton_drift_messen_und_angleichen(material, tmp_path):
         assert k.teile[0].versatz == pytest.approx(wahr[k.name], abs=0.01), k.name
     _, rest, _ = sync.drift_messen(p, meldung=lambda *_: None)
     assert abs(rest) < 150
+
+
+def test_ausgabeformat_groesste_kamera(material, tmp_path):
+    ordner, _ = material
+    klein = tmp_path / "klein.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(ordner / "Seite_H1.mp4"), "-t", "20", "-vf",
+                    "scale=160:90", "-c:a", "copy", str(klein)], check=True)
+    p = Projekt.neu(ordner / "Mischpult.wav", {"Klein": [klein], "Stativ": [ordner / "Stativ.MTS"]},
+                    basis=tmp_path, meldung=lambda *_: None)
+    assert (p.breite, p.hoehe) == (320, 180)               # nicht die zuerst genannte kleine Kamera
+    assert p.aufloesungen() == [(320, 180), (160, 90)]

@@ -99,3 +99,21 @@ def test_kdenlive_laedt(projekt):
     subprocess.run(["flatpak", "run", "--env=QT_QPA_PLATFORM=offscreen", kdenlive.KDENLIVE_FLATPAK,
                     "--render", str(datei), str(ziel)], capture_output=True, timeout=300)
     assert medien.untersuchen(ziel, genau=True).frames == projekt.ausgabe_frames()
+
+
+@pytest.mark.langsam
+def test_lieder_einzeln(projekt, tmp_path):
+    from konzertschnitt.projekt import Marker
+    _schnitt(projekt)
+    projekt.marker = [Marker(400, "01 Erstes"), Marker(1200, "Zweites / mit Schrägstrich"), Marker(2700, "Drittes")]
+    lieder = projekt.lieder()
+    # Lied 2 geht über die Auslassung 1500–1800 hinweg: 300 Bilder fehlen im fertigen Video
+    assert [(n, v, b) for n, _, v, b in lieder] == [(1, 400, 1200), (2, 1200, 2300), (3, 2300, 3350)]
+    ziele = kdenlive.lieder_rendern(projekt, projekt.basis / "lieder_test", meldung=lambda *_: None)   # Flatpak sieht /tmp nicht
+    assert [z.name for z in ziele] == ["01 Erstes.mp4", "02 Zweites _ mit Schrägstrich.mp4", "03 Drittes.mp4"]
+    ist = pr.bilder_lesen(ziele[1])
+    soll = pr.erwartung(projekt)[1200:2300]
+    assert len(ist) == len(soll) == 1100
+    fehler = [(i, a, b) for i, (a, b) in enumerate(zip(ist, soll))
+              if (a != b if b[0] != "schwarz" else a[0] != "schwarz") and i + 1200 not in _blendfenster(projekt)]
+    assert fehler == []

@@ -25,7 +25,7 @@ import threading
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QComboBox, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit, QAbstractSpinBox, QMessageBox, QProgressBar,
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
@@ -170,6 +170,8 @@ class Hauptfenster(QMainWindow):
                        tip="Alle Kameras synchron und ungeschnitten – zum Arbeiten wie bisher")
         self.a_render = a("&Rendern …", self.rendern_dialog, "Ctrl+R")
         self.a_vorschau = a("Vorschau rendern (klein) …", lambda: self.rendern_dialog(vorschau=True))
+        self.a_lieder = a("&Lieder einzeln rendern …", self.lieder_rendern,
+                          tip="Je Lied-Marker eine Datei „01 Titel.mp4“ (bis zum nächsten Marker)")
         self.a_ende = a("&Beenden", self.close, "Ctrl+Q")
 
         self.a_rueck = a("&Rückgängig", self.rueckgaengig, "Ctrl+Z")
@@ -265,7 +267,7 @@ class Hauptfenster(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&Datei")
         for x in (self.a_neu, self.a_oeffnen, self.a_import, self.a_speichern, None, self.a_kdenlive, self.a_roh, None,
-                  self.a_render, self.a_vorschau, None, self.a_ende):
+                  self.a_render, self.a_vorschau, self.a_lieder, None, self.a_ende):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Bearbeiten")
         for x in (self.a_rueck, self.a_vor, None, self.a_schnitt, self.a_schnitt_weg, self.a_trim, None,
@@ -1131,6 +1133,24 @@ class Hauptfenster(QMainWindow):
             arb.daten, pfad, vorschau=vorschau, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit),
             lambda _: self.protokoll(f"Rendern fertig: {pfad}"), art="export", vorbereiten=lambda: copy.deepcopy(self.p))
 
+    def lieder_rendern(self):
+        if not self.p:
+            return
+        lieder = self.p.lieder()
+        if not lieder:
+            QMessageBox.information(self, "Lieder einzeln rendern",
+                                    "Erst Lied-Marker setzen (Taste M am Anfang jedes Liedes).")
+            return
+        ordner = QFileDialog.getExistingDirectory(self, "Zielordner für die Lieder", str(self.p.basis))
+        if not ordner:
+            return
+        self._luecken_warnen()
+        self.protokoll(f"Lieder einzeln rendern: {len(lieder)} Lied(er) nach {ordner}")
+        self._hintergrund("Lieder rendern", lambda arb: kdenlive.lieder_rendern(
+            arb.daten, ordner, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit),
+            lambda ziele: self.protokoll(f"Lieder fertig: {len(ziele)} Datei(en) in {ordner}"),
+            art="export", vorbereiten=lambda: copy.deepcopy(self.p))
+
     def _luecken_warnen(self):
         l = self.p.luecken()
         if l:
@@ -1751,6 +1771,12 @@ class Hauptfenster(QMainWindow):
         f.addRow("Dauer Schwarzblende", schw)
         f.addRow("Aus Schwarz einblenden (Anfang)", anf)
         f.addRow("Nach Schwarz ausblenden (Ende)", end)
+        format_ = QComboBox()
+        groessen = list(dict.fromkeys([(self.p.breite, self.p.hoehe)] + self.p.aufloesungen() +
+                                      [(1920, 1080), (1280, 720)]))
+        for b, h in groessen:
+            format_.addItem(f"{b} × {h}", (b, h))
+        f.addRow("Ausgabeformat (Export/Rendern)", format_)
         lautst = {}
         for k in self.p.kameras:
             s = QDoubleSpinBox(minimum=-60, maximum=20, value=k.lautstaerke_db, suffix=" dB")
@@ -1765,6 +1791,10 @@ class Hauptfenster(QMainWindow):
             self.p.anfang_schwarz, self.p.ende_schwarz = anf.isChecked(), end.isChecked()
             for k in self.p.kameras:
                 k.lautstaerke_db = lautst[k.name].value()
+            neu = format_.currentData()
+            if neu != (self.p.breite, self.p.hoehe):
+                self.protokoll(f"Ausgabeformat {self.p.breite}×{self.p.hoehe} → {neu[0]}×{neu[1]}")
+                self.p.breite, self.p.hoehe = neu
             self._geaendert()
 
     def sync_bericht(self):

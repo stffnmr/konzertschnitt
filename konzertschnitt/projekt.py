@@ -154,7 +154,19 @@ class Projekt:
         p.pfad = basis / "projekt.json"
         p.schnitt = [Abschnitt(0, None)]          # Wiedergabespur anfangs leer
         p.material_hinzufuegen(master_dateien, kameras, umverpacken=umverpacken, meldung=meldung)
+        # Ausgabeformat: die größte Kamera, nicht zufällig die erste (SD neben HD)
+        p.breite, p.hoehe = max(p.aufloesungen(), key=lambda bh: bh[0] * bh[1])
+        meldung(f"Ausgabeformat {p.breite}×{p.hoehe} (größte Kamera, änderbar in den Projekteinstellungen)")
         return p
+
+    def aufloesungen(self):
+        """Bildgrößen der Kameradateien, größte zuerst."""
+        groessen = set()
+        for d in dict.fromkeys(t.datei for k in self.kameras for t in k.teile):
+            info = medien.untersuchen(self.datei(d))
+            if info.hat_video:
+                groessen.add((info.breite, info.hoehe))
+        return sorted(groessen, key=lambda bh: -bh[0] * bh[1])
 
     def material_hinzufuegen(self, master_dateien=(), kameras=None, umverpacken=True, meldung=print):
         """Pultton-Teile und Kamerateile hinzufügen (auch in ein bestehendes
@@ -207,6 +219,9 @@ class Projekt:
                     raise ValueError(f"{quelle}: kein Video")
                 if info.fps != self.fps:
                     raise ValueError(f"{quelle.name}: {info.fps} fps, Projekt hat {self.fps} fps")
+                if info.breite * info.hoehe > self.breite * self.hoehe and self.master.teile:
+                    meldung(f"Hinweis: {quelle.name} ist {info.breite}×{info.hoehe}, das Projekt gibt "
+                            f"{self.breite}×{self.hoehe} aus – ggf. in den Projekteinstellungen umstellen")
                 t = Teil(datei=_relativ(d, basis), frames=info.frames, dauer=info.dauer,
                          video_start=info.video_start or 0.0, audio_start=info.audio_start,
                          dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else "")
@@ -384,8 +399,28 @@ class Projekt:
         d["fps"] = f"{self.fps.numerator}/{self.fps.denominator}"
         return {"format": FORMAT_VERSION, **d}
 
+    def sicherung(self, behalten=30):
+        """Kopie der gespeicherten Projektdatei in <Projekt>.cache/sicherungen/
+        (beim Öffnen und höchstens alle 10 Minuten beim Speichern)."""
+        import shutil
+        import time
+        if not self.pfad or not self.pfad.exists():
+            return None
+        ordner = self.basis / (self.pfad.stem + ".cache") / "sicherungen"
+        ordner.mkdir(parents=True, exist_ok=True)
+        alle = sorted(ordner.glob(f"{self.pfad.stem}_*.json"))
+        if alle and time.time() - alle[-1].stat().st_mtime < 600:
+            return None
+        ziel = ordner / f"{self.pfad.stem}_{time.strftime('%Y%m%d-%H%M%S')}.json"
+        shutil.copy2(self.pfad, ziel)
+        for alt in sorted(ordner.glob(f"{self.pfad.stem}_*.json"))[:-behalten]:
+            alt.unlink()
+        return ziel
+
     def speichern(self, pfad=None):
         pfad = Path(pfad or self.pfad)
+        if pfad == self.pfad:
+            self.sicherung()
         tmp = pfad.with_suffix(pfad.suffix + ".tmp")
         tmp.write_text(json.dumps(self.als_dict(), indent=1, ensure_ascii=False))
         tmp.replace(pfad)
@@ -524,6 +559,23 @@ class Projekt:
             elif g <= o < g + s:
                 wert = min(wert, (o - g) / s)
         return max(0.0, wert)
+
+    def ausgabe_bis(self, frame):
+        """Wie viele Bilder des fertigen Videos liegen vor dem Master-Frame."""
+        return sum(max(0, min(b, frame) - a) for a, b in self.behaltene_bereiche())
+
+    def lieder(self):
+        """Lieder aus den Markern: [(nr, titel, ausgabe_von, ausgabe_bis)] – je
+        Lied vom eigenen Marker bis zum nächsten bzw. bis zum Videoende,
+        ohne Ausgelassenes."""
+        marker = sorted(self.marker, key=lambda m: m.bei)
+        aus = []
+        for i, m in enumerate(marker):
+            ende = marker[i + 1].bei if i + 1 < len(marker) else self.ende_frame
+            von, bis = self.ausgabe_bis(m.bei), self.ausgabe_bis(ende)
+            if bis > von:
+                aus.append((i + 1, m.titel, von, bis))
+        return aus
 
     def ausgelassen(self, frame):
         return self.master_zu_ausgabe(frame) is None

@@ -430,8 +430,9 @@ def melt_befehl():
     raise RuntimeError("melt nicht gefunden (weder Kdenlive-Flatpak noch lokal)")
 
 
-def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print, fortschritt=None):
+def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print, fortschritt=None, bereich=None):
     """Projekt über eine .kdenlive-Datei mit melt rendern (H.264/AAC).
+    ``bereich`` = (von, bis) in Bildern des fertigen Videos, z. B. ein Lied.
     fortschritt(anteil 0..1) wird regelmäßig aufgerufen."""
     ziel = Path(ziel).resolve()
     if kdenlive_datei is None:
@@ -444,10 +445,11 @@ def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print, f
     else:
         params = ["vcodec=libx264", "preset=medium", "crf=18", "acodec=aac", "ab=256k",
                   "movflags=+faststart"]
-    befehl = melt_befehl() + [str(kdenlive_datei), "-progress", "-consumer", f"avformat:{ziel}",
+    zuschnitt = [f"in={bereich[0]}", f"out={bereich[1] - 1}"] if bereich else []
+    befehl = melt_befehl() + [str(kdenlive_datei), *zuschnitt, "-progress", "-consumer", f"avformat:{ziel}",
                               "real_time=-1", "threads=0", *params]
     meldung("Rendern: " + " ".join(befehl))
-    gesamt = max(1, projekt.ausgabe_frames())
+    gesamt = max(1, (bereich[1] - bereich[0]) if bereich else projekt.ausgabe_frames())
     proc = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
     rest = []
@@ -470,3 +472,25 @@ def rendern(projekt, ziel, vorschau=False, kdenlive_datei=None, meldung=print, f
     if proc.wait():
         raise RuntimeError("melt: " + "\n".join(rest[-20:]))
     return ziel
+
+
+def lieder_rendern(projekt, ordner, vorschau=False, meldung=print, fortschritt=None):
+    """Jedes Lied (Marker bis nächster Marker) als eigene Datei „01 Titel.mp4“."""
+    ordner = Path(ordner).resolve()
+    ordner.mkdir(parents=True, exist_ok=True)
+    lieder = projekt.lieder()
+    if not lieder:
+        raise ValueError("Keine Lied-Marker gesetzt (Taste M)")
+    datei = projekt.basis / ".lieder.render.kdenlive"
+    exportieren(projekt, datei)
+    ziele = []
+    for n, (nr, titel, von, bis) in enumerate(lieder):
+        name = "".join(c if c.isalnum() or c in " -_.,()&'" else "_" for c in titel).strip() or f"Lied {nr}"
+        ziel = ordner / (name if name[:2].isdigit() else f"{nr:02d} {name}")
+        ziel = ziel.with_name(ziel.name + ".mp4")
+        meldung(f"Lied {nr}/{len(lieder)}: {ziel.name}")
+        rendern(projekt, ziel, vorschau=vorschau, kdenlive_datei=datei, meldung=lambda *_: None,
+                fortschritt=(lambda a, n=n: fortschritt((n + a) / len(lieder))) if fortschritt else None,
+                bereich=(von, bis))
+        ziele.append(ziel)
+    return ziele
