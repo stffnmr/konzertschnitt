@@ -442,3 +442,54 @@ def test_drift_dialog_ohne_drift(fenster, monkeypatch):
     (zeilen, gemeinsam, spanne), = gezeigt
     assert len(zeilen) == 4 and abs(gemeinsam) < 30
     assert "Drift Hand" in f.korb.protokoll.toPlainText()
+
+
+def test_strg_klick_versetzt_abspielkopf_nie(sichtbar):
+    """Auch ohne erkannten Schnittmodus (Fenster hat Strg nicht gesehen) und beim Abspielen."""
+    from PySide6.QtCore import Qt
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    f.springen(400)
+    assert not f.schneidemodus
+    _maus(z, "druck", z._x(2000), zl.SPUREN_Y + 5, mods=Qt.ControlModifier)
+    assert z.position == 400 and f.p.schnitt_bei(400) is not None
+    f.programm.spielt = True
+    f.programm.pos = 700                               # läuft gerade bei 700
+    _maus(z, "druck", z._x(3000), zl.WIEDER_Y + 5, mods=Qt.ControlModifier)
+    assert f.p.schnitt_bei(700) is not None and f.p.schnitt_bei(3000) is None
+    assert z.position == 400                           # der Klick selbst versetzt nichts
+    f.ausrichten_setzen(True)                          # auch beim Ausrichten: schneiden statt ziehen
+    f._sperre("Hand")
+    h1 = f.p.kamera("Hand").teile[0]
+    v = h1.versatz
+    f.programm.spielt = False
+    f.springen(900)
+    _maus(z, "druck", z._x(1000), zl.SPUREN_Y + zl.SPUR / 2, mods=Qt.ControlModifier)
+    _maus(z, "zug", z._x(1200), zl.SPUREN_Y + zl.SPUR / 2, mods=Qt.ControlModifier)
+    _maus(z, "los", z._x(1200), zl.SPUREN_Y + zl.SPUR / 2)
+    assert h1.versatz == v and f.p.schnitt_bei(900) is not None
+
+
+def test_leertaste_und_pfeile_trotz_fokus_im_korb(sichtbar, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from konzertschnitt.gui import hauptfenster
+    f = sichtbar
+    monkeypatch.setattr(hauptfenster.QApplication, "activeWindow", staticmethod(lambda: f))
+    f.korb.baum.setFocus()
+    monkeypatch.setattr(hauptfenster.QApplication, "focusWidget", staticmethod(lambda: f.korb.baum))
+    f.springen(500)
+
+    def taste(key, mods=Qt.NoModifier):
+        QtWidgets.QApplication.sendEvent(f.korb.baum, QKeyEvent(QEvent.KeyPress, key, mods))
+    taste(Qt.Key_Right)
+    taste(Qt.Key_Right)
+    taste(Qt.Key_Left)
+    assert f.zeitleiste.position == 501
+    taste(Qt.Key_Right, Qt.ShiftModifier)
+    assert f.zeitleiste.position == 526
+    taste(Qt.Key_Space)
+    assert f.programm.spielt
+    taste(Qt.Key_Space)
+    assert not f.programm.spielt

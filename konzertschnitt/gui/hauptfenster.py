@@ -28,7 +28,7 @@ from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Sign
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit, QAbstractSpinBox, QMessageBox, QProgressBar,
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -1279,7 +1279,40 @@ class Hauptfenster(QMainWindow):
         elif t == QEvent.WindowDeactivate and obj is self:
             self._tasten.clear()
             self._modus_tasten()
+        elif t == QEvent.KeyPress and self._wiedergabe_taste(ev):
+            return True
         return False
+
+    def _wiedergabe_taste(self, ev):
+        """Leertaste und ←/→ wirken im Hauptfenster immer auf die Wiedergabe –
+        auch wenn gerade z. B. der Korb den Fokus hat und die Taste sonst
+        dort landen würde. Ausnahme: Texteingabe."""
+        if not self.p or QApplication.activeWindow() is not self or \
+                ev.key() not in (Qt.Key_Space, Qt.Key_Left, Qt.Key_Right):
+            return False
+        fokus = QApplication.focusWidget()
+        if isinstance(fokus, (QLineEdit, QAbstractSpinBox)) or \
+                (isinstance(fokus, QPlainTextEdit) and not fokus.isReadOnly()):
+            return False
+        mod = ev.modifiers() & (Qt.ShiftModifier | Qt.AltModifier | Qt.ControlModifier)
+        if ev.key() == Qt.Key_Space:
+            if mod:
+                return False
+            self.player_umschalten()
+            return True
+        r = 1 if ev.key() == Qt.Key_Right else -1
+        fps = int(self._fps())
+        if mod == Qt.NoModifier:
+            self._schritt(r, r)
+        elif mod == Qt.ShiftModifier:
+            self._schritt(r * fps, r * 5)
+        elif mod == Qt.AltModifier:
+            self._schritt(r * 10 * fps, r * fps)
+        elif mod == Qt.ControlModifier:
+            self._schnitt_springen(r)
+        else:
+            return False
+        return True
 
     def _modus_tasten(self):
         aktiv = self.p is not None and QApplication.activeWindow() is self

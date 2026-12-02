@@ -768,6 +768,11 @@ class Zeitleiste(QWidget):
             return
         if e.button() != Qt.LeftButton:
             return
+        if self.schneidemodus or e.modifiers() & Qt.ControlModifier:
+            # Strg+Klick schneidet immer – auch wenn das Fenster die Strg-Taste
+            # nicht mitbekommen hat. Der Abspielkopf bleibt, wo er ist.
+            self.schnittKlick.emit()
+            return
         if self.ausrichten and art in ("kamera", "master"):
             teil = self._clip_bei(art, i, frame)
             if teil is not None:
@@ -780,9 +785,6 @@ class Zeitleiste(QWidget):
                     self.setCursor(Qt.ClosedHandCursor)
                     self.update()
                     return
-        if self.schneidemodus:
-            self.schnittKlick.emit()
-            return
         if e.modifiers() & Qt.ShiftModifier:
             self._ziehen = ("auswahl", frame)
             self.auswahl = (frame, frame)
@@ -879,7 +881,7 @@ class Zeitleiste(QWidget):
         self.update()
 
     def mouseDoubleClickEvent(self, e):
-        if not self.p or e.position().x() < KOPF or self.schneidemodus:
+        if not self.p or e.position().x() < KOPF or self.schneidemodus or e.modifiers() & Qt.ControlModifier:
             return
         art, i = self._zeile(e.position().y())
         frame = self._frame(e.position().x())
