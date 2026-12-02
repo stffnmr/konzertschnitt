@@ -1,12 +1,11 @@
 """Videoanzeige mit libmpv, eingebettet in ein Qt-Widget.
 
-Gespielt wird nur der Mosaik-Proxy. Die Programmansicht (aktive Kamera
-bildfüllend) entsteht durch Zoom und Verschieben derselben Datei – das
-kostet keine zusätzliche Dekodierung und kann nicht asynchron werden.
-
-Für die Schnittvorschau wird statt der Datei eine mpv-Schnittliste (EDL)
-der behaltenen Bereiche geladen: mpv spielt das fertige Video dann lückenlos,
-und die Abspielzeit ist die Zeit im fertigen Video.
+Gespielt wird die Schnittliste aus ``proxy.schnittliste``: Pultton plus je
+Kamera eine Spur aus kleinen Clip-Proxies, von mpv live im Raster
+zusammengesetzt (``lavfi-complex``). Die Programmansicht (aktive Kamera
+bildfüllend) entsteht durch Zoom und Verschieben desselben Bildes – sie kann
+nicht asynchron werden. In der Schnittvorschau enthält die Schnittliste nur
+die behaltenen Bereiche; die Abspielzeit ist dann die Zeit im fertigen Video.
 
 Das Hauptfenster benutzt zwei Player auf derselben Datei: Programm (mit Ton)
 und Quelle (stumm, folgt dem Programm). Ein Klick auf eine Mosaik-Kachel
@@ -73,18 +72,15 @@ class Player(QWidget):
         if 0 <= sx < n and 0 <= sy < n and sy * n + sx < len(self.namen):
             self.kachelGeklickt.emit(sy * n + sx)
 
-    def laden(self, pfad, fps, namen, bereiche=None, start=0):
-        """Proxy laden; mit ``bereiche`` (Liste (von, bis) in Frames) nur diese
-        Stücke hintereinander. ``start`` in Frames der geladenen Zeitbasis."""
+    def laden(self, quelle, fps, namen, start=0, lavfi=None):
+        """Schnittliste (oder eine einzelne Datei) laden. ``lavfi`` setzt die
+        Spuren zusammen; ``start`` in Frames der geladenen Zeitbasis."""
         self.fps = float(fps)
         self.namen = list(namen)
         m = self._mpv()
-        quelle = str(pfad)
-        if bereiche:
-            quelle = "edl://" + ";".join(
-                f"%{len(quelle.encode())}%{quelle},{a / self.fps:.6f},{(b - a) / self.fps:.6f}" for a, b in bereiche)
         m.pause = True
-        m.loadfile(quelle, start=f"{max(0, start) / self.fps + 0.001:.6f}")
+        m["lavfi-complex"] = lavfi or ""
+        m.loadfile(str(quelle), start=f"{max(0, start) / self.fps + 0.001:.6f}")
         self._letzte = None
 
     def schliessen(self):

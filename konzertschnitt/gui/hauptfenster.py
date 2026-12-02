@@ -273,7 +273,7 @@ class Hauptfenster(QMainWindow):
             akt.setIconText(kurz)
         self.a_sync_bericht = a("Sync-&Bericht / manuell korrigieren …", self.sync_bericht)
         self.a_pruefen = a("&Dateien prüfen (externe Bearbeitung) …", self.dateien_pruefen)
-        self.a_proxy = a("Mosaik-Proxy neu erzeugen", lambda: self.proxy_erzeugen(neu=True))
+        self.a_proxy = a("Vorschau-Proxies neu erzeugen", lambda: self.proxy_erzeugen(neu=True))
         self.a_hilfe = a("&Tastenkürzel", self.hilfe, "F1")
 
         mb = self.menuBar()
@@ -382,19 +382,22 @@ class Hauptfenster(QMainWindow):
             return
         p = self.p
         master = sync.master_noetig(p)
-        if not master and proxy.aktuell(p):
+        fehlen = proxy.fehlende(p)
+        if not master and not fehlen:
             self._vorschau_veraltet = False
             self._proxy_laden()
             return
         for pl in self._player():
             pl.pause()
-        self.protokoll(("Pultton neu schreiben, " if master else "") + "Vorschau (Mosaik-Proxy) erneuern …")
+        self.protokoll(", ".join((["Pultton neu schreiben"] if master else []) +
+                                 ([f"{len(fehlen)} Vorschau-Proxy(s) erzeugen (einmalig je Datei)"] if fehlen else []))
+                       + " …")
 
         def aufgabe(arb):
             if master:
                 sync.master_schreiben(p, arb.meldung.emit)
             env = sync.huellkurve_laden(p)
-            proxy.mosaik_erzeugen(p, fortschritt=arb.fortschritt.emit, meldung=arb.meldung.emit)
+            proxy.alle_erzeugen(p, fortschritt=arb.fortschritt.emit, meldung=arb.meldung.emit)
             return env
 
         def danach(env):
@@ -411,10 +414,11 @@ class Hauptfenster(QMainWindow):
         pos = self.zeitleiste.position
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
         namen = [k.name for k in self.p.kameras]
+        liste, lavfi = proxy.schnittliste(self.p, self._edl)
         for pl in self._player():
             if pl is self.quelle and not self.quelle_an:
                 continue
-            pl.laden(proxy.mosaik_pfad(self.p), self.p.fps, namen, bereiche=self._edl, start=self._ziel(pos))
+            pl.laden(liste, self.p.fps, namen, start=self._ziel(pos), lavfi=lavfi)
         self.springen(pos)
         self._ansicht(pos, erzwingen=True)
 
@@ -741,13 +745,15 @@ class Hauptfenster(QMainWindow):
         self._clip_gewaehlt(t)
 
     def _material_geaendert(self):
-        """Nach Platzieren/Verschieben: Anzeige erneuern; die Vorschau wird
-        beim Ausrichten erst am Ende erneuert, sonst gleich."""
-        self._vorschau_veraltet = True
+        """Nach Platzieren/Verschieben: Anzeige erneuern. Die Vorschau ist nur
+        eine neue Schnittliste – sofort. Muss der Pultton neu geschrieben
+        werden, passiert das beim Ausrichten erst am Ende."""
         self._geister()
         self.korb.aktualisieren()
         self._geaendert()
-        if not self.ausrichten:
+        if self.ausrichten and sync.master_noetig(self.p):
+            self._vorschau_veraltet = True
+        else:
             self.vorschau_aktualisieren()
 
     # ================= Material analysieren =================
@@ -982,14 +988,15 @@ class Hauptfenster(QMainWindow):
         return True
 
     def proxy_erzeugen(self, neu=False):
+        """Vorschau-Proxies (neu) erzeugen – normalerweise nicht nötig, sie
+        entstehen einmal je Datei."""
         if not self.p:
             return
-        p = self.p
-        for pl in self._player():
-            pl.pause()
-        self._hintergrund("Mosaik-Proxy", lambda arb: proxy.mosaik_erzeugen(
-            p, neu=neu, fortschritt=arb.fortschritt.emit, meldung=arb.meldung.emit),
-            lambda _: self._proxy_laden())
+        if neu:
+            for d in proxy.dateien(self.p):
+                proxy.clip_pfad(self.p, d).unlink(missing_ok=True)
+            self.protokoll("Vorschau-Proxies werden neu erzeugt")
+        self.vorschau_aktualisieren()
 
     def kdenlive_export(self, roh=False):
         if not self.p:

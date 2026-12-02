@@ -128,7 +128,7 @@ konzertschnitt/
   sync.py       Ton-Sync: Hüllkurve 100 Hz grob, GCC-PHAT 8 kHz fein, mehrere Fenster;
                 Pultton-Teile anordnen und verschmelzen, Folgeteile bündig
   kdenlive.py   Export .kdenlive (Format 1.04) und Rendern mit melt
-  proxy.py      Mosaik-Proxy (alle Kameras im quadratischen Raster + Master-Ton)
+  proxy.py      Clip-Proxies je Datei und mpv-Schnittliste (Spuren live im Raster)
   gui/          PySide6: Hauptfenster, Zeitleiste, libmpv-Player
 tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildgenau geprüft
 ```
@@ -169,12 +169,13 @@ tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildg
   Sync › Dateien prüfen). Dasselbe gilt für extern bearbeitete Kameradateien
   mit gleicher Bildanzahl. Der Versatz bezieht sich auf das erste Bild, nicht
   auf Zeitstempel, deshalb stört Neukodieren nicht.
-- **Mosaik-Proxy statt Multicam-Ansicht:** Es wird nur ein kleines Video
-  dekodiert (je Monitor einmal). Eine einzelne Kamera ist derselbe Proxy,
-  gezoomt, und kann daher nicht asynchron werden.
-
-## Bekannte Grenzen / nächste Schritte
-
+- **Ein kleiner Proxy je Datei, zusammengesetzt beim Abspielen:** Jede
+  Kameradatei wird einmal klein gerechnet (480×270, Bild i = Datei-Bild i).
+  mpv bekommt eine Schnittliste mit parallelen Spuren (Pultton, je Kamera
+  Proxy-Stücke an ihren Lagen, Lücken schwarz) und setzt sie live im Raster
+  zusammen. Platzieren, Verschieben und Teilen ändern nur die Schnittliste –
+  keine Neuberechnung. Die Programmansicht ist dasselbe Bild, gezoomt, und
+  kann daher nicht asynchron werden.
 - Mit echtem Material testen (Mixtape 10/2026): Sync-Güte mit echten
   Kameramikros, Dauer der Proxy-Erzeugung für 2 h × 4 Kameras auf dem Laptop.
 - In der GUI (auch in der Schnittvorschau) hört man an Auslassungen noch einen

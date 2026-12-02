@@ -13,8 +13,8 @@ class FakePlayer:
         self.pos, self.bereiche, self.spielt, self.ansichten = 0, None, False, []
         self._letzte = None
 
-    def laden(self, pfad, fps, namen, bereiche=None, start=0):
-        self.bereiche, self.pos = bereiche, start
+    def laden(self, quelle, fps, namen, start=0, lavfi=None):
+        self.quelle, self.pos = quelle, start
 
     def springen(self, f):
         self.pos = f
@@ -56,6 +56,9 @@ def fenster(synchron, monkeypatch, tmp_path):
     from konzertschnitt import proxy
     from konzertschnitt.gui import hauptfenster
     monkeypatch.setattr(proxy, "aktuell", lambda p: True)
+    monkeypatch.setattr(proxy, "fehlende", lambda p: [])
+    monkeypatch.setattr(proxy, "schnittliste", lambda p, bereiche=None: ("vorschau.edl" if bereiche else "mosaik.edl",
+                                                                         "lavfi"))
     f = hauptfenster.Hauptfenster()
     for alt in (f.programm, f.quelle):
         alt.deleteLater()
@@ -82,7 +85,7 @@ def test_vorschau_zeitbasis(fenster):
     f = fenster
     f.springen(2000)
     f.vorschau_setzen(True)
-    assert f.programm.bereiche == f.quelle.bereiche == f.p.behaltene_bereiche()
+    assert f._edl == f.p.behaltene_bereiche() and f.programm.quelle == f.quelle.quelle == "vorschau.edl"
     assert f.programm.pos == f.quelle.pos == 1700     # 2000 − 300 ausgelassen
     f.springen(1600)                                  # ausgelassen → an die Fuge
     assert f.zeitleiste.position == 1800 and f.programm.pos == 1500
@@ -104,7 +107,7 @@ def test_vorschau_neue_auslassung_laedt_neu(fenster):
     f.vorschau_setzen(True)
     f.zeitleiste.auswahl = (100, 200)
     f.auslassen(False)
-    assert f.programm.bereiche == f.p.behaltene_bereiche() and f.programm.bereiche[0] == (0, 100)
+    assert f._edl == f.p.behaltene_bereiche() and f._edl[0] == (0, 100)
 
 
 def test_vorschau_schwarzblende(fenster):
@@ -120,7 +123,7 @@ def test_zurueck_aus_der_vorschau(fenster):
     f.vorschau_setzen(True)
     f.springen(2000)
     f.vorschau_setzen(False)
-    assert f.programm.bereiche is None and f.programm.pos == 2000
+    assert f._edl is None and f.programm.quelle == "mosaik.edl" and f.programm.pos == 2000
     assert not f.zeitleiste.achse.vorschau
 
 

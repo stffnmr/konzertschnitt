@@ -89,7 +89,11 @@ def _proxy(a):
     from . import proxy
     from .projekt import Projekt
     p = Projekt.laden(a.projekt)
-    print(proxy.mosaik_erzeugen(p, neu=a.neu))
+    if a.neu:
+        for d in proxy.dateien(p):
+            proxy.clip_pfad(p, d).unlink(missing_ok=True)
+    neu = proxy.alle_erzeugen(p)
+    print(f"{len(neu)} Vorschau-Proxy(s) erzeugt, {len(proxy.dateien(p))} vorhanden")
 
 
 def _render(a):
@@ -148,7 +152,7 @@ def main(argv=None):
                    help="statt Schnitt alle Kameras komplett und synchron auf ihre Spuren legen")
     s.set_defaults(f=_kdenlive)
 
-    s = sub.add_parser("proxy", help="Mosaik-Vorschau (alle Kameras synchron im Raster) erzeugen")
+    s = sub.add_parser("proxy", help="Vorschau-Proxies (einer je Kameradatei) erzeugen")
     s.add_argument("projekt")
     s.add_argument("--neu", action="store_true")
     s.set_defaults(f=_proxy)
