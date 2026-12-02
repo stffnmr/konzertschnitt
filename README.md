@@ -39,8 +39,13 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
    Kameratons liegt orange über dem Pultton. Clips lassen sich nicht über
    Nachbarn schieben; wer einen Clip vor den Anfang zieht, schiebt das ganze
    Projekt nach hinten. Danach wird die Vorschau einmal erneuert.
-5. **Schneiden** (Wiedergabespur, Multicam, Schnittmodus, T) – siehe unten.
-6. **Ausgabe:** Datei › Als Kdenlive exportieren bzw. Rendern.
+5. **Pultton-Drift prüfen** (Material-Menü), sobald Kameras platziert sind:
+   wandern alle Kameras gleich (z. B. Volkstheater 2010: ~230 ppm = 0,8 s pro
+   Stunde), geht die Uhr des Pultrekorders falsch. „Angleichen“ spielt den
+   Pultton minimal schneller/langsamer ab, skaliert alle Lagen, Schnitte und
+   Marker mit und misst automatisch platzierte Clips neu ein.
+6. **Schneiden** (Wiedergabespur, Multicam, Schnittmodus, T) – siehe unten.
+7. **Ausgabe:** Datei › Als Kdenlive exportieren bzw. Rendern.
 
 Im **Protokoll** (Reiter neben dem Korb, auch `<Projekt>.cache/protokoll.txt`)
 steht jede Aktion in einer Zeile.
