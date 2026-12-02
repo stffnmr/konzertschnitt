@@ -50,6 +50,15 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
 Im **Protokoll** (Reiter neben dem Korb, auch `<Projekt>.cache/protokoll.txt`)
 steht jede Aktion in einer Zeile.
 
+**Aufgaben laufen parallel** (Reiter „Aufgaben“, Fortschritt in der
+Statuszeile), sofern sie sich nicht bedingen: Vorschau-Proxies und Export
+laufen immer nebenher; Import, Analysieren, Passend einfügen und Drift messen
+warten nur, solange der Pultton geschrieben wird; „Pultton angleichen“ läuft
+allein. Wartende starten von selbst. Rechnende Aufgaben arbeiten an einer
+Kopie und tragen ihr Ergebnis danach in den aktuellen Stand ein – du kannst
+währenddessen weiter schneiden. Solange Proxies fehlen, sind diese Clips in
+der Vorschau schwarz.
+
 **Pultton in mehreren Teilen:** Weitere Teile liegen im Korb. „Passend
 einfügen“ findet ihre Lage über bereits platzierte Kameras, die über sie
 laufen (sonst BWF-Zeitstempel); geht beides nicht, legt man sie beim
