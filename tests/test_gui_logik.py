@@ -300,3 +300,91 @@ def test_import_dialog_und_uebernahme(fenster, material, tmp_path):
     f._projekt_uebernehmen(kopie, [])
     assert f.p is kopie and not f.rueck and f.p.kamera_bei(1200) == "Stativ"
     assert f.zeitleiste.p is kopie
+
+
+def _warten(f):
+    app = QtWidgets.QApplication.instance()
+    import time
+    ende = time.time() + 120
+    while f._job and time.time() < ende:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    assert not f._job
+
+
+def test_passend_einfuegen_vorschlag_uebernehmen(fenster):
+    f = fenster
+    stativ = f.p.kamera("Stativ").teile[0]
+    soll = stativ.versatz
+    f.p.platzieren(stativ, None)                       # zurück in den Korb
+    f.korb.aktualisieren()
+    f.passend_einfuegen()
+    _warten(f)
+    t, liste, i = f.vorschlaege[id(stativ)]
+    assert liste and abs(liste[0].lage(f.p) - soll) < 0.002
+    assert stativ.versatz is None                      # nur Vorschlag, nichts platziert
+    assert f.zeitleiste.geister and f.zeitleiste.geister[0][3]          # frei
+    f.vorschlag_uebernehmen()
+    assert abs(stativ.versatz - soll) < 0.002 and not f.vorschlaege
+    assert "Platziert: Stativ" in f.korb.protokoll.toPlainText()
+    f.rueckgaengig()
+    assert f.p.kamera("Stativ").teile[0].versatz is None
+
+
+def test_ausrichten_sperre_ziehen_grenzen(sichtbar):
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    h1, h2 = f.p.kamera("Hand").teile
+    v1, v2 = round(h1.versatz * 25), round(h2.versatz * 25)
+    y = zl.SPUREN_Y + zl.SPUR / 2                      # Spur 1 = Hand
+    x = z._x(v1 + 100)
+    _maus(z, "druck", x, y)                            # ohne Modus: nichts verschiebt sich
+    _maus(z, "zug", x + 200, y)
+    _maus(z, "los", x + 200, y)
+    assert round(h1.versatz * 25) == v1
+    f.ausrichten_setzen(True)
+    _maus(z, "druck", x, y)                            # Modus an, Spur gesperrt
+    _maus(z, "zug", x + 200, y)
+    _maus(z, "los", x + 200, y)
+    assert round(h1.versatz * 25) == v1 and z.gewaehlter_clip is h1
+    f._sperre("Hand")
+    _maus(z, "druck", x, y)
+    _maus(z, "zug", x + 10 * z.ppf, y)                # 10 Bilder nach rechts
+    _maus(z, "los", x + 10 * z.ppf, y)
+    assert round(h1.versatz * 25) == v1 + 10
+    _maus(z, "druck", z._x(v1 + 100), y)               # weit nach rechts → stoppt an H2
+    _maus(z, "zug", z._x(v2 + 500), y)
+    _maus(z, "los", z._x(v2 + 500), y)
+    assert round(h1.versatz * 25) + h1.frames == v2
+    f._schritt(1, 1)                                   # → geht nicht weiter
+    assert round(h1.versatz * 25) + h1.frames == v2
+    f._schritt(-1, -5)
+    assert round(h1.versatz * 25) + h1.frames == v2 - 5
+    assert "Von Hand verschoben" in f.korb.protokoll.toPlainText()
+
+
+def test_ausrichten_vor_den_anfang_und_ablegen(fenster):
+    f = fenster
+    f.ausrichten_setzen(True)
+    f._sperre("Stativ")
+    stativ = f.p.kamera("Stativ").teile[0]
+    schnitt = f.p.schnitt[1].ab
+    f._clip_verschoben(stativ, -100)                   # vor den Anfang gezogen
+    assert stativ.versatz == 0.0 and f.p.schnitt[1].ab == schnitt + 100
+    assert f.p.master.teile[0].versatz == 4.0 and f.p.master_veraltet
+    f.rueckgaengig()
+    assert f.p.schnitt[1].ab == schnitt and not f.p.master_veraltet
+    hand = f.p.kamera("Hand").teile
+    h2 = hand[1]
+    f.zeitleiste.gewaehlter_clip = h2
+    f._sperre("Hand")
+    f.zurueck_in_korb()
+    assert h2.versatz is None
+    f._clip_verschoben(h2, round(hand[0].versatz * 25) + 10, aus_korb=True)   # auf H1 → abgelehnt
+    assert h2.versatz is None
+    f._clip_verschoben(h2, 3000, aus_korb=True)
+    assert round(h2.versatz * 25) == 3000
+    f.ausrichten_setzen(False)
+    assert not f.zeitleiste.entsperrt

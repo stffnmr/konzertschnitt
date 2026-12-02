@@ -15,17 +15,24 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Schnittmodus (Strg gedrückt, Mauszeiger „|“): Klick setzt einen Schnitt
 * Schnittmarke (Strg+Alt): folgt der Maus bildgenau, Mausrad = 1 Bild
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
+* Material ausrichten (eigener Modus): Schlösser in den Spurköpfen; in einer
+  entsperrten Spur lassen sich Clips verschieben – nie über einen Nachbarn,
+  vor den Anfang nur durch Verschieben des ganzen Projekts. Clips aus dem
+  Korb werden in ihre Spur gezogen. Vorschläge erscheinen gestrichelt.
 * Klick/Ziehen ins Lineal → Abspielkopf, Umschalt+Ziehen → Bereich markieren
 * Mausrad → verschieben, Strg+Mausrad → zoomen, mittlere Maustaste ziehen → verschieben
 * Auge/Lautsprecher im Spurkopf → Spur unsichtbar/stumm
 """
 
 import bisect
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QMenu, QWidget
+
+MIME = "application/x-konzertschnitt-teil"     # Ziehen aus dem Korb
 
 KOPF = 150
 LINEAL = 26
@@ -50,6 +57,8 @@ def farbe(i):
 
 
 def zeitcode(frame, fps):
+    if frame < 0:
+        return "-" + zeitcode(-frame, fps)
     fps_i = max(1, round(fps))
     s, f = divmod(int(frame), fps_i)
     m, s = divmod(s, 60)
@@ -134,6 +143,10 @@ class Zeitleiste(QWidget):
     schnittmarkeBewegt = Signal(int)         # Master-Frame der Schnittmarke
     schnittGewaehlt = Signal(int)            # Index in projekt.schnitt (Anfasser angeklickt)
     schnittBewegt = Signal(int)              # Schnitt wurde per Maus verschoben
+    clipGewaehlt = Signal(object)            # Material ausrichten: Clip angeklickt
+    clipVerschoben = Signal(object, int)     # (Teil, neuer Start in Frames)
+    clipAbgelegt = Signal(object, int)       # aus dem Korb abgelegt (Teil, Start)
+    sperreUmschalten = Signal(str)           # Kameraname oder "Master"
     ansichtGeaendert = Signal()              # Zoom oder Verschiebung (für Regler/Bildlaufleiste)
 
     def __init__(self, parent=None):
@@ -150,6 +163,14 @@ class Zeitleiste(QWidget):
         self.schnittmarke = None  # Master-Frame oder None
         self.trimmen = False      # Schnitte bearbeiten: Anfasser zeigen
         self.aktiver_schnitt = None
+        self.ausrichten = False   # Material ausrichten
+        self.entsperrt = set()    # Spuren, in denen Clips verschoben werden dürfen
+        self.gewaehlter_clip = None
+        self.clip_env = None      # (Teil, Hüllkurve 100 Hz) – Kameraton über dem Pultton
+        self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text)
+        self.teil_finden = lambda _id: (None, None)   # vom Hauptfenster: id → (Teil, Spurindex/None)
+        self._ablage = None       # (Teil, Spur, Start) während Ziehen aus dem Korb
+        self.setAcceptDrops(True)
         self._ziehen = None
         self._maus = None         # letzte Mausposition (für den Zieh-Geist)
         self.setMouseTracking(True)
@@ -357,13 +378,16 @@ class Zeitleiste(QWidget):
                 c = c.darker(250)
             c.setAlpha(150)
             for tl in k.teile:
-                mb = tl.master_bereich(p.fps)
+                mb = self._clip_bereich(tl)
                 if mb:
                     self._balken(g, mb[0], mb[1], y + 4, SPUR - 9, c)
-            for _, von, bis, kam in abschnitte:
-                if kam == k.name:
-                    self._balken(g, von, bis, y + 4, SPUR - 9, QColor("#262626"))
-                    self._umriss(g, von, bis, y + 4, SPUR - 9, farbe(i))
+            if not self.ausrichten:
+                for _, von, bis, kam in abschnitte:
+                    if kam == k.name:
+                        self._balken(g, von, bis, y + 4, SPUR - 9, QColor("#262626"))
+                        self._umriss(g, von, bis, y + 4, SPUR - 9, farbe(i))
+            else:
+                self._clips_zeichnen(g, k.teile, y + 4, SPUR - 9, k.name in self.entsperrt)
 
         # Wiedergabespur: nur dieses Material kommt ins Video, leer = schwarz
         g.fillRect(KOPF, WIEDER_Y, b - KOPF, WIEDER - 1, QColor("#050505"))
@@ -402,6 +426,22 @@ class Zeitleiste(QWidget):
             if KOPF <= x <= b and luecke <= 0.5 / fps:
                 g.setPen(QPen(QColor("#f0b050"), 1, Qt.DotLine))
                 g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
+        if self.ausrichten:
+            self._clips_zeichnen(g, p.master.teile, ym + 1, MASTER - 3, "Master" in self.entsperrt, fuellen=False)
+            if self.clip_env:
+                self._clip_welle(g, ym, MASTER - 2)
+        for spur, von, bis, frei, text in self.geister + ([self._ablage_geist()] if self._ablage else []):
+            y0, h0 = (ym + 1, MASTER - 3) if spur is None else (SPUREN_Y + spur * SPUR + 2, SPUR - 5)
+            farbe_g = QColor("#40d080" if frei else "#ff4040")
+            fuellung = QColor(farbe_g)
+            fuellung.setAlpha(60)
+            self._balken(g, von, bis, y0, h0, QBrush(fuellung))
+            g.setPen(QPen(farbe_g, 2, Qt.DashLine))
+            for a0, a1 in self.achse.stuecke(von, bis):
+                x0, x1 = self._xa(a0), self._xa(a1)
+                if x1 >= KOPF and x0 <= b:
+                    g.drawRect(QRectF(max(KOPF, x0), y0, min(b, x1) - max(KOPF, x0), h0))
+                    g.drawText(QRectF(max(KOPF, x0) + 4, y0, 400, h0), Qt.AlignVCenter, text)
 
         # Marker
         yk = ym + MASTER
@@ -479,12 +519,22 @@ class Zeitleiste(QWidget):
                 g.fillRect(0, y, KOPF, SPUR - 1, QColor("#3d4f6a"))
             g.fillRect(0, y + 4, 6, SPUR - 9, farbe(i))
             g.setPen(QColor("#eee"))
-            g.drawText(QRectF(12, y, KOPF - 60, SPUR), Qt.AlignVCenter, f"{i + 1}  {k.name}")
+            g.drawText(QRectF(12, y, KOPF - (82 if self.ausrichten else 60), SPUR), Qt.AlignVCenter, f"{i + 1}  {k.name}")
+            if self.ausrichten:
+                offen = k.name in self.entsperrt
+                self._knopf(g, KOPF - 68, y + 8, "🔓" if offen else "🔒", offen, warn=offen)
             self._knopf(g, KOPF - 46, y + 8, "👁" if k.sichtbar else "–", k.sichtbar)
             self._knopf(g, KOPF - 24, y + 8, "🔊" if k.ton else "🔇", k.ton)
         g.setPen(QColor("#eee"))
-        g.drawText(QRectF(12, ym, KOPF - 40, MASTER), Qt.AlignVCenter, "Master")
+        g.drawText(QRectF(12, ym, KOPF - 40, MASTER), Qt.AlignVCenter, "Pultton")
+        if self.ausrichten:
+            offen = "Master" in self.entsperrt
+            self._knopf(g, KOPF - 46, ym + MASTER / 2 - 10, "🔓" if offen else "🔒", offen, warn=offen)
         self._knopf(g, KOPF - 24, ym + MASTER / 2 - 10, "🔇" if p.master.stumm else "🔊", not p.master.stumm)
+        if self.ausrichten:
+            g.setPen(QColor("#ffd200"))
+            g.drawText(QRectF(12, LINEAL, KOPF - 14, GRIFF), Qt.AlignVCenter, "Material ausrichten")
+        g.setPen(QColor("#eee"))
         g.drawText(QRectF(12, yk, KOPF - 20, MARKER), Qt.AlignVCenter, "Lieder")
 
         # Geist beim Ziehen eines Clips
@@ -522,6 +572,69 @@ class Zeitleiste(QWidget):
                 g.setPen(QColor("#000"))
                 g.drawText(QRectF(x + 5, 1, 90, LINEAL - 4), Qt.AlignVCenter, text)
 
+    def _clip_bereich(self, teil):
+        """(von, bis) eines platzierten Clips in Frames – beim Ziehen die Vorschau-Lage."""
+        if self._ziehen and self._ziehen[0] == "clipzug" and self._ziehen[1] is teil:
+            v = self._ziehen[4]
+        elif teil.versatz is None:
+            return None
+        else:
+            v = round(teil.versatz * self.p.fps)
+        n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer * float(self.p.fps)))
+        return v, v + n
+
+    def _clips_zeichnen(self, g, teile, y, h, offen, fuellen=True):
+        """Ausrichten: jeder Clip einzeln mit Rahmen und Namen; entsperrt gelb umrandet."""
+        b = self.width()
+        for t in teile:
+            mb = self._clip_bereich(t)
+            if not mb:
+                continue
+            gewaehlt = t is self.gewaehlter_clip
+            g.setPen(QPen(QColor("#ffffff" if gewaehlt else "#ffd200" if offen else "#000"), 2 if gewaehlt else 1))
+            g.setBrush(Qt.NoBrush)
+            for a0, a1 in self.achse.stuecke(*mb):
+                x0, x1 = self._xa(a0), self._xa(a1)
+                if x1 < KOPF or x0 > b:
+                    continue
+                r = QRectF(max(KOPF, x0), y, min(b, x1) - max(KOPF, x0), h)
+                g.drawRect(r)
+                if r.width() > 40:
+                    g.setPen(QColor("#fff" if fuellen else "#cfe"))
+                    name = t.name if hasattr(t, "name") else Path(t.datei).name
+                    g.drawText(r.adjusted(4, 0, -2, 0), Qt.AlignVCenter, name)
+                    g.setPen(QPen(QColor("#ffffff" if gewaehlt else "#ffd200" if offen else "#000"), 2 if gewaehlt else 1))
+
+    def _clip_welle(self, g, y, h):
+        """Hüllkurve des gewählten Clips (orange) über dem Pultton – zum Anlegen von Hand."""
+        teil, env = self.clip_env
+        mb = self._clip_bereich(teil)
+        if not mb or env is None or not len(env):
+            return
+        fps = float(self.p.fps)
+        spalten = np.arange(KOPF, self.width())
+        frames = self.achse.zu_master_feld(self.links + (spalten - KOPF) / self.ppf)
+        idx = ((frames - mb[0]) / fps * 100).astype(np.int64)
+        breite = max(1, int(np.ceil(100 / fps / self.ppf)))
+        gueltig = (idx >= 0) & (idx < len(env))
+        if not gueltig.any():
+            return
+        norm = env.max() + 1e-9
+        c = QColor("#ff9a30")
+        c.setAlpha(170)
+        g.setPen(c)
+        mitte = y + h / 2
+        for j in np.nonzero(gueltig)[0]:
+            a = np.sqrt(env[idx[j]: idx[j] + breite].max() / norm) * h / 2
+            g.drawLine(QPointF(spalten[j], mitte - a), QPointF(spalten[j], mitte + a))
+
+    def _ablage_geist(self):
+        teil, spur, start = self._ablage
+        n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer * float(self.p.fps)))
+        frei = spur is not False and self.p.platz_frei(teil, start)
+        return (spur if spur is not False else 0), start, start + n, frei, \
+            "hier ablegen" if frei else "belegt – hier nicht"
+
     def _balken(self, g, von, bis, y, h, pinsel):
         """Master-Intervall als Balken (in der Vorschau ggf. mehrere Stücke)."""
         for a0, a1 in self.achse.stuecke(von, bis):
@@ -539,8 +652,8 @@ class Zeitleiste(QWidget):
             if x1 - x0 > 2:
                 g.drawRect(QRectF(x0 + 1, y, x1 - x0 - 2, h))
 
-    def _knopf(self, g, x, y, text, an):
-        g.fillRect(QRectF(x, y, 20, 20), QColor("#4a4a4a" if an else "#2a2a2a"))
+    def _knopf(self, g, x, y, text, an, warn=False):
+        g.fillRect(QRectF(x, y, 20, 20), QColor("#8a6a10" if warn else "#4a4a4a" if an else "#2a2a2a"))
         g.setPen(QColor("#fff" if an else "#777"))
         g.drawText(QRectF(x, y, 20, 20), Qt.AlignCenter, text)
 
@@ -584,11 +697,57 @@ class Zeitleiste(QWidget):
         if self._ziehen and self._ziehen[0] == "clip":
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if pos is not None and self.ausrichten and pos.x() >= KOPF:
+            art, i = self._zeile(pos.y())
+            if art in ("kamera", "master"):
+                schluessel = "Master" if art == "master" else self.p.kameras[i].name
+                if schluessel in self.entsperrt and self._clip_bei(art, i, self._frame(pos.x())) is not None:
+                    self.setCursor(Qt.OpenHandCursor)
+                    return
         if pos is not None and self.trimmen and pos.x() >= KOPF and self._zeile(pos.y())[0] != "lineal" \
                 and self._schnitt_bei(pos.x(), GRIFF_B / 2 if self._zeile(pos.y())[0] == "griff" else FANG) is not None:
             self.setCursor(Qt.SizeHorCursor)
             return
         self.setCursor(Qt.ArrowCursor)
+
+    def _clip_bei(self, art, i, frame):
+        teile = self.p.master.teile if art == "master" else self.p.kameras[i].teile
+        for t in teile:
+            mb = self._clip_bereich(t)
+            if mb and mb[0] <= frame < mb[1]:
+                return t
+        return None
+
+    def _ablage_ziel(self, e):
+        """(Teil, Spur, Start) für ein Ziehen aus dem Korb; Spur False = falsche Spur."""
+        teil, spur = self.teil_finden(int(bytes(e.mimeData().data(MIME)).decode()))
+        if teil is None:
+            return None
+        pos = e.position()
+        art, i = self._zeile(pos.y())
+        passt = (art == "master" and spur is None) or (art == "kamera" and i == spur)
+        return teil, (spur if passt else False), self._frame(pos.x())
+
+    def dragEnterEvent(self, e):
+        if self.p and self.ausrichten and e.mimeData().hasFormat(MIME):
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        self._ablage = self._ablage_ziel(e)
+        e.acceptProposedAction()
+        self.update()
+
+    def dragLeaveEvent(self, e):
+        self._ablage = None
+        self.update()
+
+    def dropEvent(self, e):
+        ziel = self._ablage_ziel(e)
+        self._ablage = None
+        self.update()
+        if ziel and ziel[1] is not False:
+            self.clipAbgelegt.emit(ziel[0], ziel[2])
+            e.acceptProposedAction()
 
     def mousePressEvent(self, e):
         if not self.p:
@@ -609,6 +768,18 @@ class Zeitleiste(QWidget):
             return
         if e.button() != Qt.LeftButton:
             return
+        if self.ausrichten and art in ("kamera", "master"):
+            teil = self._clip_bei(art, i, frame)
+            if teil is not None:
+                self.gewaehlter_clip = teil
+                self.clipGewaehlt.emit(teil)
+                schluessel = "Master" if art == "master" else self.p.kameras[i].name
+                if schluessel in self.entsperrt:
+                    v0 = round(teil.versatz * self.p.fps)
+                    self._ziehen = ("clipzug", teil, x, self.p.spielraum(teil), v0, v0)
+                    self.setCursor(Qt.ClosedHandCursor)
+                    self.update()
+                    return
         if self.schneidemodus:
             self.schnittKlick.emit()
             return
@@ -644,6 +815,16 @@ class Zeitleiste(QWidget):
         if self._ziehen[0] == "schieben":
             _, x0, links0 = self._ziehen
             self._links_setzen(links0 - (x - x0) / self.ppf)
+            return
+        if self._ziehen[0] == "clipzug":
+            _, teil, x0, (links, rechts), _, v0 = self._ziehen
+            v = v0 + int(round((x - x0) / self.ppf))
+            if links is not None:
+                v = max(v, links)           # nie über den Nachbarn
+            if rechts is not None:
+                v = min(v, rechts)
+            self._ziehen = ("clipzug", teil, x0, (links, rechts), v, v0)
+            self.update()
             return
         frame = max(0, self._frame(x))
         art = self._ziehen[0]
@@ -681,6 +862,10 @@ class Zeitleiste(QWidget):
     def mouseReleaseEvent(self, e):
         z = self._ziehen
         self._ziehen = None
+        if z and z[0] == "clipzug":
+            _, teil, _, _, v, v0 = z
+            if v != v0:
+                self.clipVerschoben.emit(teil, v)
         if z and z[0] == "auswahl" and self.auswahl[0] == self.auswahl[1]:
             self.auswahl = None
         if z and z[0] == "clip":
@@ -704,6 +889,12 @@ class Zeitleiste(QWidget):
             self.nachHause.emit(frame)
 
     def _kopf_klick(self, art, i, x, y):
+        if self.ausrichten and art == "kamera" and KOPF - 68 <= x < KOPF - 48:
+            self.sperreUmschalten.emit(self.p.kameras[i].name)
+            return
+        if self.ausrichten and art == "master" and KOPF - 46 <= x < KOPF - 26:
+            self.sperreUmschalten.emit("Master")
+            return
         if art == "kamera":
             k = self.p.kameras[i]
             if KOPF - 46 <= x < KOPF - 26:

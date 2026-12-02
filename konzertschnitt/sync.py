@@ -414,6 +414,26 @@ def _huellkurve_speichern(projekt, env):
     np.save(cache_ordner(projekt) / "master_huellkurve.npy", env)
 
 
+def teil_huellkurve(projekt, teil):
+    """Hüllkurve (100 Hz) eines Kamera- oder Pultton-Teils, zwischengespeichert –
+    für die Wellenform beim Ausrichten von Hand. None ohne Ton."""
+    import hashlib
+    schluessel = hashlib.sha1(f"{teil.datei}|{getattr(teil, 'beginn', 0)}|{getattr(teil, 'frames', 0)}|"
+                              f"{teil.dateigroesse}".encode()).hexdigest()[:16]
+    pfad = cache_ordner(projekt) / f"clip_{schluessel}.npy"
+    if pfad.exists():
+        return np.load(pfad)
+    if hasattr(teil, "frames"):
+        ton = TonLager(projekt).ton(teil)
+    else:
+        ton = medien.ton_laden(projekt.datei(teil.datei), RATE)
+    if ton is None:
+        return None
+    env = huellkurve(ton)
+    np.save(pfad, env)
+    return env
+
+
 def huellkurve_laden(projekt):
     """Hüllkurve des Masters (100 Hz) für die Wellenform in der GUI."""
     pfad = cache_ordner(projekt) / "master_huellkurve.npy"

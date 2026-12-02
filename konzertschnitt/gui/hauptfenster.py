@@ -8,6 +8,10 @@
   Videos, Auslassungen zusammengeschoben.
 * Schnittmodus solange Strg gedrückt ist; mit Alt dazu eine eigene
   Schnittmarke, die der Maus bildgenau folgt.
+* Materialkorb (links): Import legt nur in den Korb. „Passend einfügen“
+  macht Vorschläge, die erst auf Bestätigung platziert werden. Clips
+  verschieben geht nur im Modus „Material ausrichten“ in entsperrten Spuren.
+  Jede Aktion steht im Protokoll.
 
 Speichern passiert automatisch (kurz nach jeder Änderung); Rückgängig hält
 die Schnittentscheidungen der Sitzung vor.
@@ -18,21 +22,24 @@ import sys
 import traceback
 from pathlib import Path
 
+import threading
+
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import kdenlive, proxy, sync
-from ..projekt import Marker, Projekt
+from ..projekt import Marker, MasterTeil, Projekt
 from .bedienleiste import Bedienleiste, Bildlauf
+from .korb import Korb
 from .player import Player
 from .zeitleiste import PPF_TRIM, Zeitleiste, farbe, zeitcode
 
-ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende")
+ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "master")
 
 
 class _Arbeiter(QObject):
@@ -55,6 +62,8 @@ class _Arbeiter(QObject):
 
 
 class Hauptfenster(QMainWindow):
+    _huellkurveFertig = Signal(object, object)     # (Teil, Hüllkurve) aus dem Hintergrund
+
     def __init__(self):
         super().__init__()
         self.p: Projekt | None = None
@@ -71,6 +80,9 @@ class Hauptfenster(QMainWindow):
         self._edl = None               # behaltene Bereiche, die die Player gerade als EDL spielen
         self._job = None
         self._ticks = 0
+        self.vorschlaege = {}          # id(Teil) → (Teil, [SyncErgebnis], gewählter Index)
+        self.ausrichten = False        # Modus „Material ausrichten“
+        self._vorschau_veraltet = False
         self.einstellungen = QSettings("konzertschnitt", "konzertschnitt")
 
         self.quelle = Player(ton=False)
@@ -82,6 +94,15 @@ class Hauptfenster(QMainWindow):
         self.bildlauf = Bildlauf(self.zeitleiste)
         self._aktionen()
         self.bedien = Bedienleiste(self)
+        self.korb = Korb(self)
+        dock = QDockWidget("Material", self)
+        dock.setObjectName("material")
+        dock.setWidget(self.korb)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.resizeDocks([dock], [420], Qt.Horizontal)
+        self.korb.teilGewaehlt.connect(self._teil_zeigen)
+        self._huellkurveFertig.connect(self._huellkurve_da)
         unten = QWidget()
         v = QVBoxLayout(unten)
         v.setContentsMargins(0, 0, 0, 0)
@@ -113,6 +134,11 @@ class Hauptfenster(QMainWindow):
         z.schnittmarkeBewegt.connect(self._marke_bewegen)
         z.schnittGewaehlt.connect(self._schnitt_waehlen)
         z.schnittBewegt.connect(self._schnitt_bewegt)
+        z.clipGewaehlt.connect(self._clip_gewaehlt)
+        z.clipVerschoben.connect(self._clip_verschoben)
+        z.clipAbgelegt.connect(lambda t, v: self._clip_verschoben(t, v, aus_korb=True))
+        z.sperreUmschalten.connect(self._sperre)
+        z.teil_finden = self._teil_finden
 
         self.status_pos = QLabel()
         self.status_fortschritt = QProgressBar()
@@ -218,8 +244,26 @@ class Hauptfenster(QMainWindow):
         self.a_zoom_raus = a("Herauszoomen", lambda: self.zeitleiste.zoomen(1 / 1.5), "-")
         self.a_zoom_alles = a("Ganzes Konzert zeigen", self.zeitleiste.alles_zeigen, "Ctrl+0")
 
-        self.a_sync = a("Fehlende Teile &synchronisieren", lambda: self.synchronisieren(False))
-        self.a_sync_alle = a("Alle Teile neu synchronisieren", lambda: self.synchronisieren(True))
+        self.a_passend = a("&Passend einfügen", self.passend_einfuegen, "Ctrl+P",
+                           "Für die gewählten Clips im Korb (sonst alle) per Ton Plätze vorschlagen")
+        self.a_alles_auto = a("Alles im Korb &automatisch einfügen", self.alles_automatisch,
+                              tip="Bester sicherer Vorschlag je Clip wird direkt übernommen (steht im Protokoll)")
+        self.a_vorschlag_ok = a("Vorschlag &übernehmen", self.vorschlag_uebernehmen, "Ctrl+Return",
+                                "Gewählte (sonst alle) Vorschläge platzieren")
+        self.a_vorschlag_weiter = a("&Nächster Treffer", self.vorschlag_weiter, "N",
+                                    "Beim gewählten Vorschlag die nächstbeste Stelle zeigen")
+        self.a_vorschlag_weg = a("Vorschlag &verwerfen", self.vorschlag_verwerfen,
+                                 tip="Gewählte (sonst alle) Vorschläge verwerfen")
+        self.a_ausrichten = a("Material &ausrichten", lambda an: self.ausrichten_setzen(an), "A",
+                              "Modus: Clips verschieben, aus dem Korb ablegen – nur in entsperrten Spuren")
+        self.a_ausrichten.setCheckable(True)
+        self.a_zurueck_korb = a("Zurück in den Korb", self.zurueck_in_korb,
+                                tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten, Spur entsperrt)")
+        for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Alles automatisch"),
+                          (self.a_vorschlag_ok, "✓ Übernehmen"), (self.a_vorschlag_weiter, "Nächster Treffer"),
+                          (self.a_vorschlag_weg, "✗ Verwerfen"), (self.a_ausrichten, "Material ausrichten"),
+                          (self.a_zurueck_korb, "↩ In den Korb")):
+            akt.setIconText(kurz)
         self.a_sync_bericht = a("Sync-&Bericht / manuell korrigieren …", self.sync_bericht)
         self.a_pruefen = a("&Dateien prüfen (externe Bearbeitung) …", self.dateien_pruefen)
         self.a_proxy = a("Mosaik-Proxy neu erzeugen", lambda: self.proxy_erzeugen(neu=True))
@@ -235,9 +279,13 @@ class Hauptfenster(QMainWindow):
                   self.a_hoch, self.a_leer, None, self.a_rein, self.a_raus, self.a_auslassen, self.a_auslassen_s,
                   self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh, None, self.a_einst):
             m.addSeparator() if x is None else m.addAction(x)
+        m = mb.addMenu("&Material")
+        for x in (self.a_import, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
+                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb):
+            m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
         m = mb.addMenu("&Sync")
-        for x in (self.a_sync, self.a_sync_alle, self.a_sync_bericht, None, self.a_pruefen, self.a_proxy):
+        for x in (self.a_sync_bericht, None, self.a_pruefen, self.a_proxy):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
         for x in (self.a_mosaik, self.a_spur, self.a_tab, self.a_quelle_an, None, self.a_vorschau_modus, None,
@@ -254,7 +302,8 @@ class Hauptfenster(QMainWindow):
             akt.setIconText(kurz)
         self.leiste = self.addToolBar("Projekt")
         self.leiste.setObjectName("projekt")
-        for x in (self.a_oeffnen, self.a_import, None, self.a_rueck, self.a_vor, None, self.a_kdenlive, self.a_render):
+        for x in (self.a_oeffnen, self.a_import, None, self.a_rueck, self.a_vor, None, self.a_ausrichten, None,
+                  self.a_kdenlive, self.a_render):
             self.leiste.addSeparator() if x is None else self.leiste.addAction(x)
         self.kamera_leiste = self.addToolBar("Kameras")
         self.kamera_leiste.setObjectName("kameras")
@@ -309,16 +358,47 @@ class Hauptfenster(QMainWindow):
             env = None
         self.zeitleiste.projekt_setzen(p, env)
         self._titel()
-        offen = [t for k in p.kameras for t in k.teile if t.versatz is None]
-        if offen or sync.master_noetig(p):
-            self.statusBar().showMessage(f"{len(offen)} Teile noch nicht synchron – Sync › Fehlende synchronisieren")
-            self.synchronisieren(False)
-        else:
+        self.vorschlaege = {}
+        self.ausrichten_setzen(False)
+        self.korb.aktualisieren()
+        self.protokoll(f"Projekt geöffnet: {p.pfad.name}")
+        korb = p.im_korb()
+        if korb:
+            self.protokoll(f"{len(korb)} Clip(s) liegen im Korb – „Passend einfügen“ oder beim Ausrichten ablegen")
+        self.vorschau_aktualisieren()
+
+    def vorschau_aktualisieren(self):
+        """Pultton schreiben (falls Lagen sich geändert haben) und Mosaik-Proxy
+        erneuern – nur wenn nötig, mit Eintrag im Protokoll."""
+        if not self.p:
+            return
+        p = self.p
+        master = sync.master_noetig(p)
+        if not master and proxy.aktuell(p):
+            self._vorschau_veraltet = False
             self._proxy_laden()
+            return
+        for pl in self._player():
+            pl.pause()
+        self.protokoll(("Pultton neu schreiben, " if master else "") + "Vorschau (Mosaik-Proxy) erneuern …")
+
+        def aufgabe(arb):
+            if master:
+                sync.master_schreiben(p, arb.meldung.emit)
+            env = sync.huellkurve_laden(p)
+            proxy.mosaik_erzeugen(p, fortschritt=arb.fortschritt.emit, meldung=arb.meldung.emit)
+            return env
+
+        def danach(env):
+            self._vorschau_veraltet = False
+            self.zeitleiste.env = env
+            p.speichern()
+            self._proxy_laden()
+        self._hintergrund("Vorschau aktualisieren", aufgabe, danach)
 
     def _proxy_laden(self):
         if not proxy.aktuell(self.p):
-            self.proxy_erzeugen()
+            self.vorschau_aktualisieren()
             return
         pos = self.zeitleiste.position
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
@@ -368,25 +448,36 @@ class Hauptfenster(QMainWindow):
         kopie = copy.deepcopy(self.p)              # die GUI arbeitet derweil am Original weiter
 
         def aufgabe(arb):
-            kopie.material_hinzufuegen(master, kameras, meldung=arb.meldung.emit)
-            ergebnisse = sync.projekt_synchronisieren(kopie, meldung=arb.meldung.emit)
-            sync.huellkurve_laden(kopie)           # Wellenform vorab, sonst stockt die GUI
-            return kopie, ergebnisse
-        self._hintergrund("Material hinzufügen", aufgabe, lambda erg: self._projekt_uebernehmen(*erg))
+            n = kopie.material_hinzufuegen(master, kameras, meldung=arb.meldung.emit)
+            return kopie, n
 
-    def _projekt_uebernehmen(self, p, ergebnisse):
-        """Ergebnis eines Imports übernehmen (Positionen können sich verschoben
-        haben → Rückgängig-Verlauf beginnt neu)."""
+        def danach(erg):
+            kopie, n = erg
+            self._projekt_uebernehmen(kopie, [])
+            self.protokoll(f"Import: {n} neue Datei(en) liegen im Korb")
+        self._hintergrund("Material hinzufügen", aufgabe, danach)
+
+    def _projekt_uebernehmen(self, p, ergebnisse, vorher=None):
+        """Ergebnis eines Hintergrundjobs (an einer Kopie) übernehmen. Mit
+        ``vorher`` (Zustand davor) bleibt es rückgängig machbar."""
         if self.trimmen:
             self.trimmen_setzen(False)
         self.p = p
         p.speichern()
-        self.rueck, self.vor = [], []
+        if vorher is not None:
+            self.rueck.append(vorher)
+            self.vor.clear()
+        else:
+            self.rueck, self.vor = [], []
+        self.vorschlaege = {}
         self._kameras_einrichten()
-        self.zeitleiste.projekt_setzen(p, sync.huellkurve_laden(p))
+        self.zeitleiste.projekt_setzen(p, self.zeitleiste.env)
         self._titel()
-        self._sync_melden(ergebnisse)
-        self._proxy_laden()
+        self._geister()
+        self.korb.aktualisieren()
+        if ergebnisse:
+            self._sync_melden(ergebnisse)
+        self.vorschau_aktualisieren()
 
     def _sync_melden(self, ergebnisse):
         p = self.p
@@ -456,21 +547,325 @@ class Hauptfenster(QMainWindow):
         titel, _ = self._job_ende()
         QMessageBox.critical(self, titel, fehler)
 
-    def synchronisieren(self, alle):
-        if not self.p:
+    def alles_automatisch(self):
+        """Alles im Korb: je Clip der beste sichere Vorschlag direkt platziert.
+        Bewusst ausgelöst, rückgängig machbar, jede Platzierung im Protokoll."""
+        if not self.p or not self.p.im_korb():
+            self.statusBar().showMessage("Der Korb ist leer", 3000)
             return
-        p = self.p
+        vorher = self._zustand()
+        kopie = copy.deepcopy(self.p)
+        for pl in self._player():
+            pl.pause()
 
         def aufgabe(arb):
-            return sync.projekt_synchronisieren(p, nur_fehlende=not alle, meldung=arb.meldung.emit)
+            erg = sync.projekt_synchronisieren(kopie, meldung=arb.meldung.emit)
+            return kopie, erg
+        self._hintergrund("Alles automatisch einfügen", aufgabe,
+                          lambda erg: self._projekt_uebernehmen(erg[0], erg[1], vorher))
 
-        def danach(ergebnisse):
-            p.speichern()
-            self.rueck, self.vor = [], []           # Pultton davor → Positionen verschoben
-            self.zeitleiste.projekt_setzen(p, sync.huellkurve_laden(p))
-            self._sync_melden(ergebnisse)
-            self._proxy_laden()
-        self._hintergrund("Synchronisieren", aufgabe, danach)
+    # ================= Korb: Vorschläge =================
+
+    def protokoll(self, text):
+        self.korb.melden(text)
+        self.statusBar().showMessage(text, 6000)
+        if self.p:
+            try:
+                with open(sync.cache_ordner(self.p) / "protokoll.txt", "a") as datei:
+                    datei.write(f"{text}\n")
+            except OSError:
+                pass
+
+    @staticmethod
+    def _zuordnung(a, b):
+        """Gleiche Teile in zwei Projektkopien: id(Teil in b) → Teil in a."""
+        paare = list(zip(a.master.teile, b.master.teile))
+        for ka, kb in zip(a.kameras, b.kameras):
+            paare += list(zip(ka.teile, kb.teile))
+        return {id(tb): ta for ta, tb in paare}
+
+    def _teil_finden(self, ident):
+        """id → (Teil, Spurindex oder None für Pultton)."""
+        if not self.p:
+            return None, None
+        for t in self.p.master.teile:
+            if id(t) == ident:
+                return t, None
+        for i, k in enumerate(self.p.kameras):
+            for t in k.teile:
+                if id(t) == ident:
+                    return t, i
+        return None, None
+
+    def _teil_name(self, t):
+        return t.name if hasattr(t, "name") else f"Pultton {Path(t.datei).name}"
+
+    def passend_einfuegen(self):
+        if not self.p:
+            return
+        teile = [t for t in self.korb.gewaehlte_teile() if t.versatz is None] or [t for _, t in self.p.im_korb()]
+        if not teile:
+            self.statusBar().showMessage("Nichts im Korb – zum Neu-Platzieren erst „Zurück in den Korb“", 4000)
+            return
+        kopie = copy.deepcopy(self.p)
+        rueck = self._zuordnung(self.p, kopie)          # id(Teil in Kopie) → Original
+        hin = self._zuordnung(kopie, self.p)            # id(Original) → Teil in Kopie
+        k_teile = [hin[id(t)] for t in teile]
+        self.protokoll(f"Passend einfügen: suche Plätze für {len(teile)} Clip(s) …")
+
+        def aufgabe(arb):
+            kams = [t for t in k_teile if not isinstance(t, MasterTeil)]
+            mast = [t for t in k_teile if isinstance(t, MasterTeil)]
+            erg = {}
+            if kams:
+                erg.update(sync.vorschlaege(kopie, kams, arb.meldung.emit, arb.fortschritt.emit))
+            if mast:
+                erg.update(sync.master_vorschlaege(kopie, mast, arb.meldung.emit))
+            return kopie, erg
+
+        def danach(daten):
+            kopie, erg = daten
+            if kopie.master.geschrieben != self.p.master.geschrieben and \
+                    kopie.master_stand() == self.p.master_stand():
+                for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
+                    setattr(self.p.master, feld, getattr(kopie.master, feld))   # Pultton wurde geschrieben
+            fps = float(self.p.fps)
+            for ident, liste in erg.items():
+                t = rueck[ident]
+                self.vorschlaege[id(t)] = (t, liste, 0)
+                if liste:
+                    e = liste[0]
+                    self.protokoll(f"Vorschlag {self._teil_name(t)}: {zeitcode(round(e.lage(self.p) * fps), fps)}, "
+                                   f"Güte {e.guete:.1f}" + (f" (+{len(liste) - 1} weitere Treffer)" if len(liste) > 1 else ""))
+                else:
+                    self.protokoll(f"Kein Treffer für {self._teil_name(t)} – beim Ausrichten von Hand ablegen")
+            self._geister()
+            self.korb.aktualisieren()
+            erster = next((v for v in self.vorschlaege.values() if v[1]), None)
+            if erster:
+                self.springen(round(erster[1][erster[2]].lage(self.p) * fps))
+                self.zeitleiste.zeigen(self.zeitleiste.position)
+        self._hintergrund("Passend einfügen", aufgabe, danach)
+
+    def _geister(self):
+        p = self.p
+        geister = []
+        if p:
+            fps = float(p.fps)
+            for t, liste, i in self.vorschlaege.values():
+                if not liste:
+                    continue
+                e = liste[i]
+                v = round(e.lage(p) * fps)
+                n = t.frames if hasattr(t, "frames") else int(round(t.dauer * fps))
+                spur = None if isinstance(t, MasterTeil) else next(
+                    i for i, k in enumerate(p.kameras) if any(x is t for x in k.teile))
+                frei = p.platz_frei(t, v)
+                text = f"{self._teil_name(t)}: Vorschlag {i + 1}/{len(liste)} · Güte {e.guete:.1f}" + \
+                    ("" if frei else " · überlappt – N für nächsten Treffer")
+                geister.append((spur, v, v + n, frei, text))
+        self.zeitleiste.geister = geister
+        self.zeitleiste.update()
+
+    def _vorschlag_ziele(self):
+        gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]
+        return gewaehlt or list(self.vorschlaege.values())
+
+    def vorschlag_uebernehmen(self):
+        if not self.p or not self.vorschlaege:
+            self.statusBar().showMessage("Keine Vorschläge – erst „Passend einfügen“", 3000)
+            return
+        fps = float(self.p.fps)
+        gemerkt = False
+        for t, liste, i in self._vorschlag_ziele():
+            del self.vorschlaege[id(t)]
+            if not liste:
+                continue
+            e = liste[i]
+            lage = e.lage(self.p)
+            if not self.p.platz_frei(t, round(lage * fps)):
+                self.protokoll(f"Nicht übernommen: {self._teil_name(t)} überlappt – Vorschlag verworfen")
+                continue
+            if not gemerkt:
+                self._merken()
+                gemerkt = True
+            sync_info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
+                          "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
+                         else {**e.als_dict(), "methode": "auto"})
+            vorn = self.p.platzieren(t, lage, sync_info)
+            self.protokoll(f"Platziert: {self._teil_name(t)} bei {zeitcode(round(t.versatz * fps), fps)}"
+                           + (f" – Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
+        self._material_geaendert()
+
+    def vorschlag_weiter(self):
+        ziele = [v for v in self._vorschlag_ziele() if len(v[1]) > 1]
+        if not ziele:
+            self.statusBar().showMessage("Kein weiterer Treffer", 3000)
+            return
+        t, liste, i = ziele[0]
+        i = (i + 1) % len(liste)
+        self.vorschlaege[id(t)] = (t, liste, i)
+        self._geister()
+        self.korb.aktualisieren()
+        self.springen(round(liste[i].lage(self.p) * float(self.p.fps)))
+        self.zeitleiste.zeigen(self.zeitleiste.position)
+
+    def vorschlag_verwerfen(self):
+        for t, _, _ in self._vorschlag_ziele():
+            del self.vorschlaege[id(t)]
+            self.protokoll(f"Vorschlag verworfen: {self._teil_name(t)}")
+        self._geister()
+        self.korb.aktualisieren()
+
+    def _teil_zeigen(self, t):
+        """Doppelklick im Korb: zum Vorschlag bzw. zum platzierten Clip springen."""
+        fps = float(self.p.fps)
+        v = self.vorschlaege.get(id(t))
+        if v and v[1]:
+            ziel = round(v[1][v[2]].lage(self.p) * fps)
+        elif t.versatz is not None:
+            ziel = round(t.versatz * fps)
+        else:
+            self.statusBar().showMessage("Liegt im Korb – „Passend einfügen“ oder beim Ausrichten ablegen", 4000)
+            return
+        self.springen(max(0, ziel))
+        self.zeitleiste.zeigen(self.zeitleiste.position)
+        self._clip_gewaehlt(t)
+
+    def _material_geaendert(self):
+        """Nach Platzieren/Verschieben: Anzeige erneuern; die Vorschau wird
+        beim Ausrichten erst am Ende erneuert, sonst gleich."""
+        self._vorschau_veraltet = True
+        self._geister()
+        self.korb.aktualisieren()
+        self._geaendert()
+        if not self.ausrichten:
+            self.vorschau_aktualisieren()
+
+    # ================= Material ausrichten =================
+
+    def ausrichten_setzen(self, an):
+        an = bool(an and self.p)
+        self.a_ausrichten.setChecked(an)
+        if an == self.ausrichten:
+            return
+        if an and self.trimmen:
+            self.trimmen_setzen(False)
+        self.ausrichten = an
+        z = self.zeitleiste
+        z.ausrichten = an
+        z.entsperrt = set()
+        z.clip_env = None
+        z.gewaehlter_clip = None
+        z.update()
+        self.protokoll("Material ausrichten: an – Spuren sind gesperrt, 🔒 im Spurkopf entsperrt"
+                       if an else "Material ausrichten: aus – alle Spuren gesperrt")
+        if not an and self._vorschau_veraltet:
+            self.vorschau_aktualisieren()
+
+    def _sperre(self, spur):
+        z = self.zeitleiste
+        if spur in z.entsperrt:
+            z.entsperrt.discard(spur)
+            self.protokoll(f"Spur {spur} gesperrt")
+        else:
+            z.entsperrt.add(spur)
+            self.protokoll(f"Spur {spur} entsperrt – Clips lassen sich verschieben")
+        z.update()
+
+    def _spur_schluessel(self, t):
+        k = self.p.spur_von(t)
+        return "Master" if k is None else k.name
+
+    def _clip_gewaehlt(self, t):
+        z = self.zeitleiste
+        z.gewaehlter_clip = t
+        z.clip_env = (t, self._env_cache.get(id(t))) if hasattr(self, "_env_cache") and id(t) in self._env_cache \
+            else None
+        z.update()
+        if not hasattr(self, "_env_cache"):
+            self._env_cache = {}
+        if id(t) not in self._env_cache:
+            p = self.p
+            def rechnen():
+                env = sync.teil_huellkurve(p, t)
+                try:
+                    self._huellkurveFertig.emit(t, env)
+                except RuntimeError:                 # Fenster schon geschlossen
+                    pass
+            threading.Thread(target=rechnen, daemon=True).start()
+
+    def _huellkurve_da(self, t, env):
+        self._env_cache[id(t)] = env
+        if self.zeitleiste.gewaehlter_clip is t:
+            self.zeitleiste.clip_env = (t, env)
+            self.zeitleiste.update()
+
+    def _clip_verschoben(self, t, v, aus_korb=False):
+        """Clip von Hand verschoben bzw. aus dem Korb abgelegt (Start v in Frames).
+        Wer ihn vor den Anfang zieht, schiebt das ganze Projekt nach hinten."""
+        p = self.p
+        fps = float(p.fps)
+        alt = None if t.versatz is None else round(t.versatz * fps)
+        vorziehen = v < 0 and (alt is None or v < alt)
+        if not p.platz_frei(t, v):
+            self.statusBar().showMessage("Dort liegt in dieser Spur schon etwas", 4000)
+            return
+        self._merken()
+        info = {"methode": "manuell"}
+        vorn = p.platzieren(t, v / fps, info, vorziehen=vorziehen)
+        self.vorschlaege.pop(id(t), None)
+        name = self._teil_name(t)
+        if aus_korb:
+            self.protokoll(f"Von Hand abgelegt: {name} bei {zeitcode(max(0, round(t.versatz * fps)), fps)}"
+                           + (f" – Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
+        else:
+            d = v - alt
+            self.protokoll(f"Von Hand verschoben: {name} um {d:+d} Bilder ({d / fps * 1000:+.0f} ms)"
+                           + (f" – vor den Anfang, Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
+        self._clip_gewaehlt(t)
+        self._material_geaendert()
+
+    def zurueck_in_korb(self):
+        if not self.p:
+            return
+        if not self.ausrichten:
+            self.statusBar().showMessage("Nur im Modus „Material ausrichten“", 4000)
+            return
+        ziele = [t for t in ([self.zeitleiste.gewaehlter_clip] + self.korb.gewaehlte_teile())
+                 if t is not None and t.versatz is not None]
+        ziele = list({id(t): t for t in ziele}.values())
+        gesperrt = [t for t in ziele if self._spur_schluessel(t) not in self.zeitleiste.entsperrt]
+        ziele = [t for t in ziele if t not in gesperrt]
+        if gesperrt:
+            self.statusBar().showMessage("Spur gesperrt – erst 🔒 im Spurkopf entsperren", 4000)
+        if not ziele:
+            return
+        self._merken()
+        for t in ziele:
+            self.p.platzieren(t, None)
+            self.protokoll(f"Zurück in den Korb: {self._teil_name(t)}")
+        self.zeitleiste.gewaehlter_clip = None
+        self.zeitleiste.clip_env = None
+        self._material_geaendert()
+
+    def _clip_ruecken(self, n):
+        """←/→ beim Ausrichten: gewählten Clip bildweise verschieben (Spur entsperrt)."""
+        t = self.zeitleiste.gewaehlter_clip
+        if t is None or t.versatz is None or self._spur_schluessel(t) not in self.zeitleiste.entsperrt:
+            return False
+        v = round(t.versatz * float(self.p.fps))
+        links, rechts = self.p.spielraum(t)
+        ziel = v + n
+        if links is not None:
+            ziel = max(ziel, links)
+        if rechts is not None:
+            ziel = min(ziel, rechts)
+        if ziel == v:
+            self.statusBar().showMessage("Weiter geht es nicht – der Nachbar liegt im Weg", 3000)
+        else:
+            self._clip_verschoben(t, ziel)
+        return True
 
     def proxy_erzeugen(self, neu=False):
         if not self.p:
@@ -574,6 +969,8 @@ class Hauptfenster(QMainWindow):
         """←/→: Abspielkopf um n Bilder; im Bearbeitungsmodus den gewählten
         Schnitt um trim_n Bilder; mit Schnittmarke die Marke."""
         if not self.p:
+            return
+        if self.ausrichten and trim_n and self._clip_ruecken(trim_n):
             return
         if self._aktiver() is not None and trim_n:
             self._schnitt_ruecken(trim_n)
@@ -895,18 +1292,30 @@ class Hauptfenster(QMainWindow):
         self.vor.clear()
 
     def _zustand(self):
-        z = {k: copy.deepcopy(getattr(self.p, k)) for k in ZUSTAND}
-        z["spuren"] = [(k.sichtbar, k.ton) for k in self.p.kameras] + [self.p.master.stumm]
-        return z
+        return {k: copy.deepcopy(getattr(self.p, k)) for k in ZUSTAND}
+
+    def _lagen(self):
+        p = self.p
+        return ([(t.datei, t.versatz) for t in p.master.teile] +
+                [(k.name, t.datei, t.beginn, t.frames, t.versatz) for k in p.kameras for t in k.teile])
 
     def _herstellen(self, z):
+        vorher_lagen, vorher_namen = self._lagen(), [k.name for k in self.p.kameras]
         for k in ZUSTAND:
             setattr(self.p, k, copy.deepcopy(z[k]))
-        *kams, stumm = z["spuren"]
-        for k, (s, t) in zip(self.p.kameras, kams):
-            k.sichtbar, k.ton = s, t
-        self.p.master.stumm = stumm
+        if [k.name for k in self.p.kameras] != vorher_namen:
+            self._kameras_einrichten()
+            self.zeitleiste.projekt_setzen(self.p, self.zeitleiste.env)
+        self.vorschlaege = {}
+        self.zeitleiste.gewaehlter_clip = None
+        self.zeitleiste.clip_env = None
+        self._geister()
+        self.korb.aktualisieren()
         self._geaendert()
+        if self._lagen() != vorher_lagen:
+            self._vorschau_veraltet = True
+            if not self.ausrichten:
+                self.vorschau_aktualisieren()
 
     def rueckgaengig(self):
         if self.p and self.rueck:
@@ -970,6 +1379,9 @@ class Hauptfenster(QMainWindow):
 
     def schnitt_entfernen(self):
         if not self.p:
+            return
+        if self.ausrichten and self.zeitleiste.gewaehlter_clip is not None:
+            self.zurueck_in_korb()
             return
         s = self._aktiver()
         if s is not None:

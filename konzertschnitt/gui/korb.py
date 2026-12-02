@@ -1,0 +1,148 @@
+"""Materialkorb: alles Material des Projekts, geordnet nach Pultton und
+Kameras, mit Zustand je Clip (im Korb, Vorschlag, platziert) – und das
+Protokoll, in dem jede Aktion eine Zeile bekommt.
+
+Der Korb entscheidet nichts selbst. Er zeigt an und ruft die Aktionen des
+Hauptfensters auf (Passend einfügen, Übernehmen, Verwerfen …). Clips lassen
+sich im Modus „Material ausrichten“ von hier in ihre Spur ziehen.
+"""
+
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtGui import QColor, QDrag
+from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from .zeitleiste import MIME, farbe, zeitcode
+
+
+class _Baum(QTreeWidget):
+    """Baum, aus dem sich ein Clip in die Zeitleiste ziehen lässt."""
+
+    def __init__(self, korb):
+        super().__init__()
+        self.korb = korb
+        self.setDragEnabled(True)
+        self.setSelectionMode(QTreeWidget.ExtendedSelection)
+
+    def startDrag(self, aktionen):
+        item = self.currentItem()
+        teil = item and item.data(0, Qt.UserRole)
+        if teil is None:
+            return
+        daten = QMimeData()
+        daten.setData(MIME, str(id(teil)).encode())
+        drag = QDrag(self)
+        drag.setMimeData(daten)
+        drag.exec(Qt.MoveAction)
+
+
+class Korb(QWidget):
+    teilGewaehlt = Signal(object)            # Doppelklick: zum Clip springen bzw. Vorschlag zeigen
+
+    def __init__(self, fenster, parent=None):
+        super().__init__(parent)
+        self.f = fenster
+        v = QVBoxLayout(self)
+        v.setContentsMargins(2, 2, 2, 2)
+        self.reiter = QTabWidget()
+        v.addWidget(self.reiter)
+
+        seite = QWidget()
+        sv = QVBoxLayout(seite)
+        sv.setContentsMargins(0, 0, 0, 0)
+        self.baum = _Baum(self)
+        self.baum.setColumnCount(3)
+        self.baum.setHeaderLabels(["Material", "Lage", "Zustand"])
+        self.baum.setColumnWidth(0, 190)
+        self.baum.setColumnWidth(1, 78)
+        self.baum.itemDoubleClicked.connect(self._doppelklick)
+        sv.addWidget(self.baum, 1)
+        f = fenster
+        for zeile in ((f.a_import, f.a_passend, f.a_alles_auto),
+                      (f.a_vorschlag_ok, f.a_vorschlag_weiter, f.a_vorschlag_weg),
+                      (f.a_ausrichten, f.a_zurueck_korb)):
+            h = QHBoxLayout()
+            for akt in zeile:
+                b = QPushButton(akt.iconText())
+                b.setToolTip(akt.toolTip() or akt.text())
+                b.clicked.connect(akt.trigger)
+                b.setFocusPolicy(Qt.NoFocus)
+                if akt.isCheckable():
+                    b.setCheckable(True)
+                    akt.toggled.connect(b.setChecked)
+                h.addWidget(b)
+            sv.addLayout(h)
+        self.reiter.addTab(seite, "Korb")
+
+        self.protokoll = QPlainTextEdit()
+        self.protokoll.setReadOnly(True)
+        self.protokoll.setMaximumBlockCount(5000)
+        self.reiter.addTab(self.protokoll, "Protokoll")
+
+    # ---------- Anzeige ----------
+
+    def gewaehlte_teile(self):
+        return [it.data(0, Qt.UserRole) for it in self.baum.selectedItems() if it.data(0, Qt.UserRole) is not None]
+
+    def aktualisieren(self):
+        p = self.f.p
+        offen = {id(t) for t in self.gewaehlte_teile()}
+        self.baum.clear()
+        if not p:
+            return
+        fps = float(p.fps)
+        gruppen = [("Pultton", None, p.master.teile)] + [(k.name, k, k.teile) for k in p.kameras]
+        for gi, (name, kam, teile) in enumerate(gruppen):
+            im_korb = sum(t.versatz is None for t in teile)
+            oben = QTreeWidgetItem([name, "", f"{im_korb} im Korb" if im_korb else ""])
+            if kam is not None:
+                oben.setForeground(0, farbe(gi - 1))
+            self.baum.addTopLevelItem(oben)
+            for t in sorted(teile, key=lambda t: (t.versatz is not None, t.versatz or 0, getattr(t, "beginn", 0))):
+                lage, zustand, rot = self._zustand(p, t, fps)
+                name_t = t.name if hasattr(t, "name") else Path(t.datei).name
+                it = QTreeWidgetItem([name_t, lage, zustand])
+                it.setData(0, Qt.UserRole, t)
+                it.setToolTip(0, t.datei)
+                if rot:
+                    it.setForeground(2, QColor("#e05050"))
+                elif t.versatz is None and id(t) not in self.f.vorschlaege:
+                    it.setForeground(2, QColor("#d0a030"))
+                oben.addChild(it)
+                if id(t) in offen:
+                    it.setSelected(True)
+            oben.setExpanded(True)
+
+    def _zustand(self, p, t, fps):
+        """(Lage, Zustand, Warnung?) für die Anzeige."""
+        v = self.f.vorschlaege.get(id(t))
+        if v:
+            _, liste, i = v
+            if not liste:
+                return "", "kein Treffer gefunden", True
+            e = liste[i]
+            lage = e.lage(p)
+            frei = p.platz_frei(t, round(lage * fps))
+            text = f"Vorschlag {i + 1}/{len(liste)}, Güte {e.guete:.1f}" + ("" if frei else " – überlappt!")
+            return zeitcode(round(lage * fps), fps), text, not frei
+        if t.versatz is None:
+            return "", "im Korb", False
+        info = getattr(t, "sync", None) or getattr(t, "messung", None) or {}
+        methode = info.get("methode", "")
+        text = {"auto": "platziert (Ton)", "manuell": "von Hand ausgerichtet", "bezug": "Bezug der Zeitachse",
+                "einzig": "Bezug der Zeitachse", "kamera": "über Kameras platziert",
+                "zeitstempel": "per Zeitstempel"}.get(methode, "platziert")
+        if info.get("guete") is not None and methode == "auto":
+            text += f", Güte {info['guete']:.1f}"
+        return zeitcode(round(t.versatz * fps), fps), text, False
+
+    def _doppelklick(self, item, _spalte):
+        t = item.data(0, Qt.UserRole)
+        if t is not None:
+            self.teilGewaehlt.emit(t)
+
+    def melden(self, text):
+        self.protokoll.appendPlainText(f"{time.strftime('%H:%M:%S')}  {text}")
