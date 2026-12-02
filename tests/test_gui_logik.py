@@ -612,3 +612,16 @@ def test_tastatur_review(fenster):
     f.springen(1000)
     f.jkl_j()
     assert f.programm.spielt and f.zeitleiste.position == 1000 - 75
+
+
+def test_hilfe_und_knopfzustand(fenster):
+    f = fenster
+    html = f._hilfe_html()
+    for text in ("Passend einfügen", "Schnitte bearbeiten", "Material ausrichten", "Vorheriges Lied", "Esc"):
+        assert text in html, text
+    assert not f.a_vorschlag_ok.isEnabled() and not f.a_passend.isEnabled()   # nichts im Korb, keine Vorschläge
+    f.p.platzieren(f.p.kamera("Stativ").teile[0], None)
+    f.korb.aktualisieren()
+    assert f.a_passend.isEnabled() and not f.a_zurueck_korb.isEnabled()
+    f.ausrichten_setzen(True)
+    assert f.a_zurueck_korb.isEnabled()

@@ -9,7 +9,7 @@ import threading
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QPushButton, QTreeWidget,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import sync
@@ -152,9 +152,12 @@ class ClipAnsicht(QDialog):
         v.addWidget(hilfe)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Schnitte übernehmen")
+        for knopf in bb.buttons():
+            knopf.setFocusPolicy(Qt.NoFocus)          # Leertaste spielt, statt einen Knopf zu drücken
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        self._anfang = sorted(schnitte)
         self.leiste.positionGewaehlt.connect(self.springen)
         self.fps = float(projekt.fps)
         self.player.laden(projekt.datei(teil.datei), self.fps, [teil.name], start=teil.beginn)
@@ -205,6 +208,10 @@ class ClipAnsicht(QDialog):
                 l.update()
         elif k in (Qt.Key_Return, Qt.Key_Enter):
             self.accept()
+        elif k == Qt.Key_Escape and sorted(self.schnitte) != self._anfang:
+            if QMessageBox.question(self, "Clip ansehen", "Geänderte Schnitte verwerfen?",
+                                    QMessageBox.Discard | QMessageBox.Cancel) == QMessageBox.Discard:
+                self.reject()
         else:
             super().keyPressEvent(e)
 

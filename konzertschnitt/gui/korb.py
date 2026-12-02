@@ -12,7 +12,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QColor, QDrag
-from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QProgressBar, QPushButton, QTabWidget, QTreeWidget,
+from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QProgressBar, QSizePolicy, QTabWidget, QToolButton,
+                               QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .zeitleiste import MIME, farbe, zeitcode
@@ -83,13 +84,11 @@ class Korb(QWidget):
                       (f.a_ausrichten, f.a_zurueck_korb), (f.a_drift,)):
             h = QHBoxLayout()
             for akt in zeile:
-                b = QPushButton(akt.iconText())
-                b.setToolTip(akt.toolTip() or akt.text())
-                b.clicked.connect(akt.trigger)
+                b = QToolButton()                     # folgt der Aktion: Text, ausgegraut, gedrückt
+                b.setDefaultAction(akt)
+                b.setToolButtonStyle(Qt.ToolButtonTextOnly)
                 b.setFocusPolicy(Qt.NoFocus)
-                if akt.isCheckable():
-                    b.setCheckable(True)
-                    akt.toggled.connect(b.setChecked)
+                b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 h.addWidget(b)
             sv.addLayout(h)
         self.reiter.addTab(seite, "Korb")
@@ -148,6 +147,7 @@ class Korb(QWidget):
                 if id(t) in offen:
                     it.setSelected(True)
             oben.setExpanded(True)
+        self.f._aktionen_zustand()
 
     def _zustand(self, p, t, fps):
         """(Lage, Zustand, Warnung?) für die Anzeige."""

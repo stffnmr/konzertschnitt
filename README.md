@@ -95,37 +95,39 @@ gewählte Spur.
 
 Danach mit **T** (Schnitte bearbeiten) jeden Schnitt bildgenau nachziehen.
 
+Die vollständige, immer aktuelle Liste zeigt **F1** (aus den tatsächlichen
+Kürzeln erzeugt). Das Wichtigste:
+
 | Taste / Maus | Wirkung |
 |---|---|
-| Leertaste | Abspielen/Pause |
-| **1 … 9**, Klick ins Mosaik | ab hier Kamera n in der Wiedergabe (Schnitt, auch beim Abspielen); dieselbe Kamera nochmal = nichts |
-| 0 | ab hier schwarz (Kamera geht nach Hause) |
-| Strg+1 … 9, Enter | Kamera n bzw. gewählte Spur für den ganzen Abschnitt |
-| Clip in die Wiedergabespur ziehen / doppelklicken | kommt hoch, der alte geht nach Hause |
-| Clip aus der Wiedergabespur ziehen / doppelklicken | nach Hause (schwarz) |
-| Klick auf Spurkopf oder Clip, ↑/↓ | Spur wählen (Quellmonitor) |
-| **Strg halten** | Schnittmodus, Zeiger „\|“: Klick in die Zeitleiste oder C = Schnitt am Abspielkopf |
-| **Strg+Alt halten** | eigene Schnittmarke folgt der Maus bildgenau (Mausrad: 1 Bild), Monitore zeigen ihr Bild; Klick oder C = Schnitt dort. Loslassen → zurück zum Abspielkopf |
-| C / Entf | Schnitt setzen / entfernen |
-| **T** (Esc beendet) | Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen oder anklicken; ←/→ 1 Bild, Umschalt 5, Alt 1 s; Strg+←/→ anderer Schnitt; Leertaste spielt 2 s davor bis 2 s danach; Quelle = letztes Bild davor („Aus“), Programm = erstes danach („Ein“) |
-| I, O oder Umschalt+Ziehen, dann **X** | Bereich auslassen, Ton wird übergeblendet |
-| Umschalt+X | auslassen mit Schwarzblende (Halbzeit) |
-| U | Auslassung wiederherstellen |
-| [ / ] | Videoanfang/-ende |
-| M | Lied-Marker (werden Guides in Kdenlive) |
-| F2 / F3 / Tab | Quelle: Mosaik / gewählte Spur / umschalten |
-| V | Schnittvorschau: Zeitleiste und Wiedergabe in der Zeit des fertigen Videos (lückenlos, Schwarzblenden) |
-| Mausrad, mittlere Maustaste ziehen, Bildlaufleiste | Zeitleiste verschieben |
-| Strg+Mausrad, + / −, Zoomregler, Strg+0 | Zoom, ganzes Konzert |
-| ←/→, Umschalt, Alt | 1 Bild, 1 s, 10 s |
-| Strg+Z / Strg+Umschalt+Z | Rückgängig/Wiederholen |
+| Leertaste · J / K / L | Abspielen/Pause · 3 s zurück und weiter / Pause / schneller |
+| ← / → · Umschalt · Alt · Bild↑/↓ | 1 Bild · 5 Bilder · 1 s · 10 s (Abspielkopf bzw. gewählter Schnitt/Clip) |
+| ↑ / ↓ · Strg+Bild↑/↓ | vorheriger/nächster Schnitt · vorheriges/nächstes Lied |
+| Umschalt+↑/↓ · Tab | Spur wählen · Quelle Mosaik ↔ Spur |
+| **1 … 9 / 0**, Klick ins Mosaik | ab hier Kamera n bzw. schwarz (auch beim Abspielen) |
+| Strg+1 … 9 / Strg+0, Enter | ganzer Abschnitt: Kamera n / schwarz, gewählte Spur |
+| Clip in die Wiedergabespur ziehen / doppelklicken | hoch; der alte geht nach Hause (heraus = schwarz) |
+| **Strg halten** + Klick, C | Schnitt am Abspielkopf (auch beim Abspielen) |
+| **Strg+Alt halten** | eigene Schnittmarke folgt der Maus (Mausrad 1 Bild); Klick/C schneidet dort |
+| Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |
+| **T** | Schnitte bearbeiten (Anfasser, ←/→, Leertaste = Schnitt ansehen) |
+| **A** | Material ausrichten (🔒 im Spurkopf, Clips ziehen, Entf = zurück in den Korb) |
+| Strg+P · Strg+Enter · N | passend einfügen · Vorschlag übernehmen · nächster Treffer |
+| I / O, Umschalt+Ziehen · X / Umschalt+X / U | Bereich · auslassen / mit Schwarz / wiederherstellen |
+| M · Rechtsklick/Doppelklick auf Marker | Lied-Marker setzen · umbenennen/verschieben/löschen |
+| Umschalt+Pos1 / Umschalt+Ende | Videoanfang / Videoende hier |
+| V | Schnittvorschau (Videozeit) |
+| + / − · Umschalt+Z · Strg+Mausrad | Zoom · ganzes Konzert · Zoom |
+| **Esc** | stufenweise zurück: Ziehen → Auswahl → Modus |
+| Strg+Z / Strg+Umschalt+Z | Rückgängig / Wiederholen (mit Meldung im Protokoll) |
 
+Ein farbiges Band über der Zeitleiste zeigt, welcher Modus gerade gilt.
 Gespeichert wird automatisch. Ansicht › Quellmonitor zeigen schaltet den
 zweiten Player ab, falls der Rechner zu langsam ist.
 
-Hinweis Cinnamon/GNOME: Alt+Ziehen verschiebt dort Fenster, Strg+Alt+←/→
-wechselt die Arbeitsfläche. Die Schnittmarke wird deshalb mit Maus und Mausrad
-bewegt; statt Strg+Alt+Klick geht immer auch C.
+Hinweis Cinnamon/GNOME: Strg+Alt+←/→ wechselt dort die Arbeitsfläche. Die
+Schnittmarke wird deshalb mit Maus und Mausrad bewegt; statt Strg+Alt+Klick
+geht immer auch C.
 
 ## Architektur
 

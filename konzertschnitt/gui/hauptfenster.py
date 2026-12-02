@@ -198,7 +198,7 @@ class Hauptfenster(QMainWindow):
         self.a_roh = a("Rohspuren als Kdenlive …", lambda: self.kdenlive_export(roh=True),
                        tip="Alle Kameras synchron und ungeschnitten – zum Arbeiten wie bisher")
         self.a_render = a("&Rendern …", self.rendern_dialog, "Ctrl+R")
-        self.a_vorschau = a("Vorschau rendern (klein) …", lambda: self.rendern_dialog(vorschau=True))
+        self.a_vorschau = a("&Probe-Video rendern (klein) …", lambda: self.rendern_dialog(vorschau=True))
         self.a_lieder = a("&Lieder einzeln rendern …", self.lieder_rendern,
                           tip="Je Lied-Marker eine Datei „01 Titel.mp4“ (bis zum nächsten Marker)")
         self.a_ende = a("&Beenden", self.close, "Ctrl+Q")
@@ -209,20 +209,20 @@ class Hauptfenster(QMainWindow):
                            "Schnitt durch alle Spuren am Abspielkopf (mit Strg+Alt: an der Schnittmarke)")
         self.a_schnitt_weg = a("Schnitt &entfernen", self.schnitt_entfernen, ["Del", "Backspace"],
                                "Gewählten Schnitt bzw. Schnitt am Beginn des aktuellen Abschnitts entfernen")
-        self.a_hoch = a("Gewählte Spur in die &Wiedergabe", self._gewaehlte_hoch, ["Return", "Enter"],
+        self.a_hoch = a("&Gewählte Spur in die Wiedergabe", self._gewaehlte_hoch, ["Return", "Enter"],
                         "Clip der gewählten Spur unter dem Abspielkopf in die Wiedergabespur")
-        self.a_leer = a("Ab hier &schwarz (Wiedergabe leer)", lambda: self.kamera_ab_hier(None), "0",
+        self.a_leer = a("Ab hier schwar&z (Wiedergabe leer)", lambda: self.kamera_ab_hier(None), "0",
                         "Schnitt am Abspielkopf, die Kamera geht nach Hause")
-        self.a_rein = a("Bereich-Anfang (In)", lambda: self._auswahl_setzen(0), "I")
-        self.a_raus = a("Bereich-Ende (Out)", lambda: self._auswahl_setzen(1), "O")
+        self.a_rein = a("Bereich-Anfang (&In)", lambda: self._auswahl_setzen(0), "I")
+        self.a_raus = a("Bereich-Ende (&Out)", lambda: self._auswahl_setzen(1), "O")
         self.a_auslassen = a("Bereich &auslassen", lambda: self.auslassen(False), "X",
                              "Markierten Bereich herausschneiden – Ton wird übergeblendet")
-        self.a_auslassen_s = a("Bereich auslassen mit &Schwarzblende", lambda: self.auslassen(True), "Shift+X",
+        self.a_auslassen_s = a("Bereich auslassen mit Schwarzblen&de", lambda: self.auslassen(True), "Shift+X",
                                "z. B. Halbzeit")
-        self.a_wieder = a("Auslassung &wiederherstellen", self.wiederherstellen, "U")
+        self.a_wieder = a("Auslassung wieder&herstellen", self.wiederherstellen, "U")
         self.a_marker = a("Lied-&Marker …", self.marker_setzen, "M")
-        self.a_anfang = a("Video&anfang hier", lambda: self._grenze("anfang"), ["Shift+Home", "["])
-        self.a_endeh = a("Video&ende hier", lambda: self._grenze("ende"), ["Shift+End", "]"])
+        self.a_anfang = a("Videoan&fang hier", lambda: self._grenze("anfang"), ["Shift+Home", "["])
+        self.a_endeh = a("Videoe&nde hier", lambda: self._grenze("ende"), ["Shift+End", "]"])
         self.a_einst = a("Projekt&einstellungen …", self.einstellungen_dialog)
         self.a_trim = a("Schnitte &bearbeiten", lambda an: self.trimmen_setzen(an), "T",
                         "Schnitte bildgenau verschieben: Anfasser ziehen oder ←/→")
@@ -304,21 +304,23 @@ class Hauptfenster(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&Datei")
         for x in (self.a_neu, self.a_oeffnen, self.a_import, self.a_speichern, None, self.a_kdenlive, self.a_roh, None,
-                  self.a_render, self.a_vorschau, self.a_lieder, None, self.a_ende):
+                  self.a_render, self.a_vorschau, self.a_lieder, None, self.a_einst, None, self.a_ende):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Bearbeiten")
         for x in (self.a_rueck, self.a_vor, None, self.a_schnitt, self.a_schnitt_weg, self.a_trim, None,
                   self.a_hoch, self.a_leer, None, self.a_rein, self.a_raus, self.a_auslassen, self.a_auslassen_s,
-                  self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh, None, self.a_einst):
+                  self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
         for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
-                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb, None,
-                  self.a_drift):
+                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
         m = mb.addMenu("&Sync")
-        for x in (self.a_sync_bericht, None, self.a_pruefen, self.a_proxy):
+        for x in (self.a_sync_bericht, self.a_drift):
+            m.addSeparator() if x is None else m.addAction(x)
+        m = mb.addMenu("E&xtras")
+        for x in (self.a_pruefen, self.a_proxy):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
         for x in (self.a_mosaik, self.a_spur, self.a_tab, self.a_quelle_an, None, self.a_vorschau_modus, None,
@@ -783,6 +785,20 @@ class Hauptfenster(QMainWindow):
                 self.protokoll(f"Kein sicherer Platz: {self._teil_name(t)} – passend einfügen oder von Hand")
             self.protokoll(f"Alles automatisch: fertig, {len(rest)} Clip(s) im Korb")
 
+    def _aktionen_zustand(self):
+        """Aktionen ausgrauen, die gerade nichts tun würden (auch die Korb-Knöpfe)."""
+        p = self.p
+        korb = bool(p and p.im_korb())
+        self.a_passend.setEnabled(korb)
+        self.a_alles_auto.setEnabled(korb)
+        self.a_vorschlag_ok.setEnabled(bool(self.vorschlaege))
+        self.a_vorschlag_weg.setEnabled(bool(self.vorschlaege))
+        self.a_vorschlag_weiter.setEnabled(any(len(l) > 1 for _, l, _ in self.vorschlaege.values()))
+        self.a_zurueck_korb.setEnabled(self.ausrichten)
+        self.a_analysieren.setEnabled(bool(p and any(k.teile for k in p.kameras)))
+        self.a_drift.setEnabled(bool(p and any(t.versatz is not None for k in p.kameras for t in k.teile)))
+        self.a_lieder.setEnabled(bool(p and p.marker))
+
     def _geister(self):
         p = self.p
         geister = []
@@ -802,6 +818,7 @@ class Hauptfenster(QMainWindow):
                 geister.append((spur, v, v + n, frei, text))
         self.zeitleiste.geister = geister
         self.zeitleiste.update()
+        self._aktionen_zustand()
 
     def _vorschlag_ziele(self):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]
@@ -900,8 +917,7 @@ class Hauptfenster(QMainWindow):
             return
         teile = [t for t in self.korb.gewaehlte_teile(gruppen=True) if not isinstance(t, MasterTeil)]
         if not teile:
-            QMessageBox.information(self, "Material analysieren",
-                                    "Im Korb Dateien oder eine ganze Kamera auswählen (Strg/Umschalt für mehrere).")
+            self.statusBar().showMessage("Material analysieren: erst im Korb Dateien oder eine Kamera auswählen", 5000)
             return
         p = self.p
         self.protokoll(f"Material analysieren: {len(teile)} Datei(en) …")
@@ -992,7 +1008,7 @@ class Hauptfenster(QMainWindow):
         if not self.p:
             return
         if not any(t.versatz is not None for k in self.p.kameras for t in k.teile):
-            QMessageBox.information(self, "Pultton-Drift", "Erst Kameraclips platzieren.")
+            self.statusBar().showMessage("Pultton-Drift: erst Kameraclips platzieren", 5000)
             return
         self.protokoll("Pultton-Drift prüfen …")
         self.vorschau_aktualisieren()
@@ -1053,6 +1069,7 @@ class Hauptfenster(QMainWindow):
         z.update()
         self.protokoll("Material ausrichten: an – Spuren sind gesperrt, 🔒 im Spurkopf entsperrt"
                        if an else "Material ausrichten: aus – alle Spuren gesperrt")
+        self._aktionen_zustand()
         if not an and self._vorschau_veraltet:
             self.vorschau_aktualisieren()
         self._modus_anzeigen()
@@ -1176,11 +1193,12 @@ class Hauptfenster(QMainWindow):
     def kdenlive_export(self, roh=False):
         if not self.p:
             return
+        if not self._vor_export_pruefen("Kdenlive-Export"):
+            return
         vorschlag = str(self.p.basis / ("Rohspuren.kdenlive" if roh else "Schnitt.kdenlive"))
         pfad, _ = QFileDialog.getSaveFileName(self, "Kdenlive-Export", vorschlag, "Kdenlive (*.kdenlive)")
         if not pfad:
             return
-        self._luecken_warnen()
         self._hintergrund("Kdenlive-Export", lambda arb: kdenlive.exportieren(arb.daten, pfad, rohspuren=roh),
                           lambda _: self.protokoll(f"Kdenlive-Export fertig: {pfad}"), art="export",
                           vorbereiten=lambda: copy.deepcopy(self.p))
@@ -1188,11 +1206,12 @@ class Hauptfenster(QMainWindow):
     def rendern_dialog(self, vorschau=False):
         if not self.p:
             return
+        if not self._vor_export_pruefen("Rendern"):
+            return
         vorschlag = str(self.p.basis / ("Vorschau.mp4" if vorschau else f"{self.p.pfad.stem}.mp4"))
         pfad, _ = QFileDialog.getSaveFileName(self, "Rendern", vorschlag, "Video (*.mp4)")
         if not pfad:
             return
-        self._luecken_warnen()
         self._hintergrund("Rendern", lambda arb: kdenlive.rendern(
             arb.daten, pfad, vorschau=vorschau, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit),
             lambda _: self.protokoll(f"Rendern fertig: {pfad}"), art="export", vorbereiten=lambda: copy.deepcopy(self.p))
@@ -1202,24 +1221,39 @@ class Hauptfenster(QMainWindow):
             return
         lieder = self.p.lieder()
         if not lieder:
-            QMessageBox.information(self, "Lieder einzeln rendern",
-                                    "Erst Lied-Marker setzen (Taste M am Anfang jedes Liedes).")
+            self.statusBar().showMessage("Lieder einzeln rendern: erst Lied-Marker setzen (Taste M)", 5000)
+            return
+        if not self._vor_export_pruefen("Lieder einzeln rendern"):
             return
         ordner = QFileDialog.getExistingDirectory(self, "Zielordner für die Lieder", str(self.p.basis))
         if not ordner:
             return
-        self._luecken_warnen()
         self.protokoll(f"Lieder einzeln rendern: {len(lieder)} Lied(er) nach {ordner}")
         self._hintergrund("Lieder rendern", lambda arb: kdenlive.lieder_rendern(
             arb.daten, ordner, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit),
             lambda ziele: self.protokoll(f"Lieder fertig: {len(ziele)} Datei(en) in {ordner}"),
             art="export", vorbereiten=lambda: copy.deepcopy(self.p))
 
-    def _luecken_warnen(self):
+    def _vor_export_pruefen(self, titel):
+        """Vor Export/Rendern: Lücken, Clips im Korb, offene Vorschläge – mit Abbrechen."""
+        hinweise = []
         l = self.p.luecken()
         if l:
-            text = "\n".join(f"{k}: {zeitcode(v, self._fps())} – {zeitcode(b, self._fps())}" for v, b, k in l[:15])
-            QMessageBox.warning(self, "Lücken", "Hier hat die gewählte Kamera kein Material (wird schwarz):\n\n" + text)
+            hinweise.append("Hier hat die gewählte Kamera kein Material (wird schwarz):\n" + "\n".join(
+                f"  {k}: {zeitcode(v, self._fps())} – {zeitcode(b, self._fps())}" for v, b, k in l[:15]))
+        korb = self.p.im_korb()
+        if korb:
+            hinweise.append(f"{len(korb)} Clip(s) liegen noch im Korb und fehlen im Video.")
+        if self.vorschlaege:
+            hinweise.append(f"{len(self.vorschlaege)} Vorschlag/Vorschläge sind noch nicht übernommen.")
+        if not hinweise:
+            return True
+        box = QMessageBox(QMessageBox.Warning, titel, "\n\n".join(hinweise), parent=self)
+        box.addButton("Trotzdem fortfahren", QMessageBox.AcceptRole)
+        abbrechen = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(abbrechen)
+        box.exec()
+        return box.clickedButton() is not abbrechen
 
     # ================= Wiedergabe =================
 
@@ -1489,7 +1523,7 @@ class Hauptfenster(QMainWindow):
             self.bedien.zeit.setText(zeitcode(zeige, fps))
             self.bedien.info.setText(f"▶ {kam or 'leer'}")
         self.bedien.zeit.setStyleSheet("color: #ffa000;" if self.schnittmarke is not None else "")
-        self.status_pos.setText(f"Master {zeitcode(frame, fps)}  │  Wiedergabe: {kam or 'leer'}  │  "
+        self.status_pos.setText(f"Konzertzeit {zeitcode(frame, fps)}  │  Wiedergabe: {kam or 'leer'}  │  "
                                 f"Video {self._ausgabe_text(frame)} von {zeitcode(p.ausgabe_frames(), fps)}")
 
     def _zeitleiste_ansicht(self):
@@ -2014,7 +2048,46 @@ class Hauptfenster(QMainWindow):
             self.proxy_erzeugen()
 
     def hilfe(self):
-        QMessageBox.information(self, "Tastenkürzel", HILFE)
+        """Nicht-modales Hilfefenster; die Tastenliste wird aus den Aktionen
+        erzeugt und kann daher nicht von der echten Belegung abweichen."""
+        if getattr(self, "_hilfe", None) is None:
+            from PySide6.QtWidgets import QTextBrowser
+            self._hilfe = QDialog(self)
+            self._hilfe.setWindowTitle("Hilfe – Konzertschnitt")
+            self._hilfe.resize(760, 820)
+            v = QVBoxLayout(self._hilfe)
+            self._hilfe_text = QTextBrowser()
+            v.addWidget(self._hilfe_text)
+        self._hilfe_text.setHtml(self._hilfe_html())
+        self._hilfe.show()
+        self._hilfe.raise_()
+
+    def _hilfe_html(self):
+        from html import escape
+        teile = [HILFE_HTML]
+        gezeigt = set()
+
+        def kurz(akt):
+            return " · ".join(k.toString(QKeySequence.NativeText) for k in akt.shortcuts())
+        for menue_akt in self.menuBar().actions():
+            menue = menue_akt.menu()
+            if menue is None:
+                continue
+            zeilen = []
+            for akt in menue.actions():
+                if akt.isSeparator() or not akt.text():
+                    continue
+                gezeigt.add(id(akt))
+                zeilen.append(f"<tr><td>{escape(akt.text().replace('&', ''))}</td><td><b>{escape(kurz(akt))}</b></td></tr>")
+            if zeilen:
+                teile.append(f"<h3>{escape(menue_akt.text().replace('&', ''))}</h3><table cellspacing=4>"
+                             + "".join(zeilen) + "</table>")
+        weitere = [a for a in self.actions() if id(a) not in gezeigt and a.shortcuts()]
+        if weitere:
+            teile.append("<h3>Weitere Tasten</h3><table cellspacing=4>" + "".join(
+                f"<tr><td>{escape(a.text().replace('&', ''))}</td><td><b>{escape(kurz(a))}</b></td></tr>"
+                for a in weitere) + "</table>")
+        return "".join(teile)
 
     def closeEvent(self, e):
         if self._job:
@@ -2030,49 +2103,28 @@ class Hauptfenster(QMainWindow):
         super().closeEvent(e)
 
 
-HILFE = """Material (links): Import legt nur in den Korb – es passiert nichts automatisch.
-Material analysieren – gewählte Dateien: mehrere Takes in einer Datei? Gehören Dateien zusammen?
-Passend einfügen (Strg+P) – Vorschläge per Ton, gestrichelt in der Spur;
-    Strg+Enter übernehmen, N nächster Treffer, Verwerfen im Korb
-A – Material ausrichten: 🔒 im Spurkopf entsperrt eine Spur; dort Clips ziehen oder
-    ←/→ (Umschalt 5, Alt 1 s), nie über Nachbarn; vor den Anfang → Projekt rückt nach hinten;
-    Clips aus dem Korb in ihre Spur ziehen; Entf = zurück in den Korb
-Protokoll – jede Aktion in einer Zeile
-
-Wiedergabespur (oben): nur was dort liegt, kommt ins Video – leer = schwarz.
-Jede Kamera bleibt in ihrer eigenen Spur, außer sie liegt gerade oben.
-
-Leertaste – Abspielen/Pause
-1 … 9 / Klick ins Mosaik – ab hier Kamera n in die Wiedergabe (Schnitt, auch beim Abspielen)
-0 – ab hier schwarz (Kamera geht nach Hause)
-Strg+1 … 9 – Kamera n für den ganzen aktuellen Abschnitt
-Clip in die Wiedergabespur ziehen oder doppelklicken – kommt hoch, der alte geht nach Hause
-Clip aus der Wiedergabespur ziehen oder doppelklicken – nach Hause
-Klick auf Spurkopf/Clip, ↑/↓ – Spur wählen (Quellmonitor), Enter – gewählte Spur hoch
-
-Strg halten – Schnittmodus (Zeiger „|“): Klick oder C = Schnitt am Abspielkopf
-Strg+Alt halten – Schnittmarke folgt der Maus bildgenau (Mausrad: 1 Bild),
-    Klick oder C = Schnitt an der Schnittmarke
-C – Schnitt hier, Entf – Schnitt entfernen
-
-T – Schnitte bearbeiten (Esc beendet): Anfasser ziehen oder anklicken,
-    ← / → 1 Bild, Umschalt 5 Bilder, Alt 1 s, Strg+← / → anderer Schnitt,
-    Leertaste – Schnitt ansehen (2 s davor bis 2 s danach), Entf – Schnitt löschen
-    Quelle = letztes Bild davor (Aus), Programm = erstes Bild danach (Ein)
-
-I / O oder Umschalt+Ziehen – Bereich markieren
-X – Bereich auslassen (Ton wird übergeblendet), Umschalt+X – mit Schwarzblende
-U – Auslassung unter dem Abspielkopf wiederherstellen
-[ / ] – Videoanfang/-ende setzen, M – Lied-Marker
-
-← / → – ein Bild, Umschalt: 1 s, Alt: 10 s, Strg+← / → – vorheriger/nächster Schnitt
-F2 / F3 / Tab – Quelle: Mosaik / gewählte Spur / umschalten
-V – Schnittvorschau (Zeit des fertigen Videos)
-Mausrad oder mittlere Maustaste ziehen – Zeitleiste verschieben
-Strg+Mausrad, + / − oder Zoomregler – Zoom, Strg+0 – ganzes Konzert
-Strg+Z / Strg+Umschalt+Z – Rückgängig / Wiederholen
-
-Gespeichert wird automatisch."""
+HILFE_HTML = """<h2>Konzertschnitt</h2>
+<p><b>Grundsätze:</b> Nichts passiert still automatisch – Vorschläge werden bestätigt, jede Aktion steht im
+Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutscht nur im Modus
+„Material ausrichten“ in einer entsperrten Spur.</p>
+<h3>Maus</h3>
+<table cellspacing=4>
+<tr><td>Klick/Ziehen ins Lineal oder eine Spur</td><td>Abspielkopf</td></tr>
+<tr><td>Strg+Klick in die Zeitleiste</td><td>Schnitt am Abspielkopf (auch beim Abspielen)</td></tr>
+<tr><td>Strg+Alt halten</td><td>eigene Schnittmarke folgt der Maus, Mausrad = 1 Bild, Klick schneidet dort</td></tr>
+<tr><td>Clip in die Wiedergabespur ziehen / doppelklicken</td><td>kommt hoch, der alte geht nach Hause</td></tr>
+<tr><td>Clip aus der Wiedergabespur ziehen / doppelklicken</td><td>nach Hause (schwarz)</td></tr>
+<tr><td>Klick auf Spurkopf oder Clip</td><td>Spur wählen (Quellmonitor)</td></tr>
+<tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
+<tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>
+<tr><td>Material ausrichten: 🔒 im Spurkopf</td><td>Spur entsperren; dann Clips ziehen, aus dem Korb ablegen</td></tr>
+<tr><td>Rechtsklick</td><td>Kontextmenü (Auslassung, Schwarzblende, Lied-Marker umbenennen/verschieben/löschen)</td></tr>
+<tr><td>Doppelklick auf Lied-Marker</td><td>umbenennen</td></tr>
+<tr><td>Mausrad / Strg+Mausrad / mittlere Taste ziehen</td><td>verschieben / Zoom / verschieben</td></tr>
+<tr><td>Korb: Doppelklick oder Enter</td><td>zum Clip bzw. Vorschlag springen; Entf verwirft gewählte Vorschläge</td></tr>
+</table>
+<p><b>Esc</b> geht stufenweise zurück: Ziehen abbrechen → Auswahl/Wahl aufheben → Modus beenden.
+Das farbige Band über der Zeitleiste zeigt den aktiven Modus.</p>"""
 
 
 UEBERGANG = {"kamera": "über Kameras gemessen", "zeitstempel": "aus dem Zeitstempel",
@@ -2306,8 +2358,9 @@ class DriftDialog(QDialog):
         if gemeinsam is not None and abs(gemeinsam) >= 20:
             ok = bb.addButton(f"Pultton um {gemeinsam:+.0f} ppm angleichen", QDialogButtonBox.AcceptRole)
             ok.setEnabled(True)
-            ok.setDefault(einig)
+            ok.setAutoDefault(False)           # Standard ist Schließen – Angleichen nur bewusst
         bb.button(QDialogButtonBox.Cancel).setText("Schließen")
+        bb.button(QDialogButtonBox.Cancel).setDefault(True)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -2406,6 +2459,10 @@ def starten(projekt=None):
                      (QPalette.ToolTipText, "#e6e6e6")):
         pal.setColor(rolle, QColor(f))
     app.setPalette(pal)
+    from PySide6.QtCore import QLibraryInfo, QTranslator
+    uebersetzer = QTranslator(app)
+    if uebersetzer.load("qtbase_de", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(uebersetzer)          # Standardknöpfe deutsch (Abbrechen, Ja, Nein …)
     fenster = Hauptfenster()
     fenster.show()
     if projekt:

@@ -506,7 +506,7 @@ class Zeitleiste(QWidget):
         g.fillRect(0, 0, KOPF, unten, QColor("#303030"))
         g.setPen(QColor("#ff8080" if self.schneidemodus else "#9fd09f" if vorschau else "#ccc"))
         g.drawText(QRectF(6, 0, KOPF - 8, LINEAL), Qt.AlignVCenter,
-                   "✂ Schnittmodus" if self.schneidemodus else "Schnittvorschau" if vorschau else "Master-Zeit")
+                   "✂ Schnittmodus" if self.schneidemodus else "Videozeit" if vorschau else "Konzertzeit")
         if self.trimmen:
             g.setPen(QColor("#ffd200"))
             g.drawText(QRectF(12, LINEAL, KOPF - 14, GRIFF), Qt.AlignVCenter, "Schnitte bearbeiten")

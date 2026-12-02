@@ -63,7 +63,7 @@ class Bedienleiste(QWidget):
         self.zeit.setFont(QFont("DejaVu Sans Mono", 13, QFont.Bold))
         self.zeit.setMinimumWidth(130)
         self.zeit.setAlignment(Qt.AlignCenter)
-        self.zeit.setToolTip("Position (Master-Zeit bzw. in der Schnittvorschau Zeit im fertigen Video)")
+        self.zeit.setToolTip("Position (Konzertzeit bzw. in der Schnittvorschau Videozeit)")
         self.info = QLabel("")
         self.info.setStyleSheet("color: #aaa;")
         self.info.setToolTip("Gesamtlänge bzw. Position im fertigen Video, oben liegende Kamera")
@@ -75,7 +75,7 @@ class Bedienleiste(QWidget):
         # Schnitt
         for akt, text in ((f.a_schnitt, "✂"), (f.a_leer, "0 Schwarz"), (f.a_trim, "Schnitte bearbeiten"),
                           (f.a_rein, "In"), (f.a_raus, "Out"),
-                          (f.a_auslassen, "Auslassen"), (f.a_auslassen_s, "■ Auslassen"), (f.a_marker, "Marker")):
+                          (f.a_auslassen, "Auslassen"), (f.a_auslassen_s, "Auslassen + Schwarz"), (f.a_marker, "Marker")):
             h.addWidget(_knopf(akt, text, breit=True))
         h.addWidget(_trenner())
 
@@ -84,7 +84,7 @@ class Bedienleiste(QWidget):
         for akt, text in ((f.a_mosaik, "Mosaik"), (f.a_spur, "Spur")):
             h.addWidget(_knopf(akt, text, breit=True))
         h.addWidget(_trenner())
-        h.addWidget(_knopf(f.a_vorschau_modus, "Vorschau", breit=True))
+        h.addWidget(_knopf(f.a_vorschau_modus, "Schnittvorschau", breit=True))
         h.addStretch(1)
 
         # Zoom
