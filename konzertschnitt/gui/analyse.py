@@ -185,7 +185,8 @@ class ClipAnsicht(QDialog):
         if k == Qt.Key_Space:
             self.player.abspielen_umschalten()
         elif k in (Qt.Key_Left, Qt.Key_Right):
-            n = (1 if k == Qt.Key_Right else -1) * (10 if e.modifiers() & Qt.ShiftModifier else 1)
+            n = (1 if k == Qt.Key_Right else -1) * (5 if e.modifiers() & Qt.ShiftModifier else
+                                                    round(self.fps) if e.modifiers() & Qt.AltModifier else 1)
             if l.aktiv is not None:
                 l.schnitt_ruecken(n)
             else:

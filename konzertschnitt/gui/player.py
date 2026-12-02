@@ -122,6 +122,10 @@ class Player(QWidget):
         if self.geladen:
             self.mpv.pause = not self.mpv.pause
 
+    def tempo(self, x):
+        if self.mpv is not None:
+            self.mpv.speed = x
+
     def abspielen(self, an):
         if self.geladen:
             self.mpv.pause = not an

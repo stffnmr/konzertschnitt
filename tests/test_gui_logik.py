@@ -34,6 +34,9 @@ class FakePlayer:
     def abspielen(self, an):
         self.spielt = an
 
+    def tempo(self, x):
+        self.geschwindigkeit = x
+
     def schliessen(self):
         pass
 
@@ -268,7 +271,14 @@ def test_tasten_strg_alt(sichtbar, monkeypatch):
                                                       key, mods))
     f.springen(400)
     taste("d", Qt.Key_Control, Qt.ControlModifier)
+    assert not f.schneidemodus                         # erst nach 150 ms allein gehalten
+    import time
+    ende = time.time() + 1
+    while not f.schneidemodus and time.time() < ende:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.01)
     assert f.schneidemodus and f.zeitleiste.cursor().shape() == Qt.BitmapCursor
+    assert f.modusband.isVisibleTo(f) and "SCHNITTMODUS" in f.modusband.text()
     _maus(f.zeitleiste, "druck", f.zeitleiste._x(2000), zl.SPUREN_Y + 5, mods=Qt.ControlModifier)
     assert f.p.schnitt_bei(400) is not None           # Klick irgendwo → Schnitt am Abspielkopf
     taste("d", Qt.Key_Alt, Qt.ControlModifier | Qt.AltModifier)
@@ -490,8 +500,10 @@ def test_leertaste_und_pfeile_trotz_fokus_im_korb(sichtbar, monkeypatch):
     taste(Qt.Key_Right)
     taste(Qt.Key_Left)
     assert f.zeitleiste.position == 501
-    taste(Qt.Key_Right, Qt.ShiftModifier)
-    assert f.zeitleiste.position == 526
+    taste(Qt.Key_Right, Qt.ShiftModifier)            # Umschalt = 5 Bilder (überall gleich)
+    assert f.zeitleiste.position == 506
+    taste(Qt.Key_Right, Qt.AltModifier)              # Alt = 1 s
+    assert f.zeitleiste.position == 531
     taste(Qt.Key_Space)
     assert f.programm.spielt
     taste(Qt.Key_Space)
@@ -558,3 +570,45 @@ def test_review_sicherheit(sichtbar, monkeypatch):
     monkeypatch.setattr(hauptfenster.QApplication, "focusWidget", staticmethod(lambda: f.korb.baum))
     ev = QKeyEvent(QEvent.ShortcutOverride, Qt.Key_Delete, Qt.NoModifier)
     assert f.eventFilter(f.korb.baum, ev) and ev.isAccepted()
+
+
+def test_modi_esc_und_band(fenster):
+    f = fenster
+    f.trimmen_setzen(True)
+    f.ausrichten_setzen(True)                         # A beendet T
+    assert f.ausrichten and not f.trimmen
+    f.trimmen_setzen(True)                            # T beendet A
+    assert f.trimmen and not f.ausrichten and "SCHNITTE BEARBEITEN" in f.modusband.text()
+    assert f.zeitleiste.aktiver_schnitt is not None
+    f.esc()                                           # 1. Schnittwahl aufheben
+    assert f.trimmen and f.zeitleiste.aktiver_schnitt is None
+    f.esc()                                           # 2. Modus beenden
+    assert not f.trimmen and f.modusband.isHidden()
+    f.vorschau_setzen(True)
+    f.zeitleiste.auswahl = (10, 20)
+    f.esc()
+    assert f.zeitleiste.auswahl is None and f.vorschau
+    f.esc()
+    assert not f.vorschau
+
+
+def test_tastatur_review(fenster):
+    from konzertschnitt.projekt import Marker
+    f = fenster
+    f.springen(1200)
+    f._schnitt_springen(-1)                           # ↑ = vorheriger Schnitt
+    assert f.zeitleiste.position == 1000
+    f.p.marker = [Marker(300, "A"), Marker(2000, "B")]
+    f._lied_springen(1)
+    assert f.zeitleiste.position == 2000
+    f._lied_springen(-1)
+    assert f.zeitleiste.position == 300
+    f.jkl_l()
+    assert f.programm.spielt
+    f.jkl_l()
+    assert f.programm.geschwindigkeit == 2.0
+    f.jkl_k()
+    assert not f.programm.spielt and f.programm.geschwindigkeit == 1.0
+    f.springen(1000)
+    f.jkl_j()
+    assert f.programm.spielt and f.zeitleiste.position == 1000 - 75
