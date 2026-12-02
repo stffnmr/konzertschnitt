@@ -389,6 +389,19 @@ class Zeitleiste(QWidget):
         g.fillRect(KOPF, ym, b - KOPF, MASTER - 1, QColor("#222a2a"))
         if self.env is not None and len(self.env):
             self._welle(g, ym, MASTER - 2)
+        # Pultton-Übergänge: Lücken (still) schraffiert, lückenlose Stellen gepunktet
+        for von, bis, methode in p.master_luecken():
+            self._balken(g, von, bis, ym, MASTER - 1, QBrush(QColor("#d08a20"), Qt.BDiagPattern))
+            x0, x1 = max(KOPF, self._x(von)), min(b, self._x(bis))
+            if x1 - x0 > 50:
+                g.setPen(QColor("#f0b050"))
+                g.drawText(QRectF(x0 + 3, ym, x1 - x0 - 4, 14), Qt.AlignLeft,
+                           f"Lücke {(bis - von) / fps:.1f} s" + (" (geschätzt)" if methode == "geschätzt" else ""))
+        for f, luecke, methode in p.master_uebergaenge():
+            x = self._x(f)
+            if KOPF <= x <= b and luecke <= 0.5 / fps:
+                g.setPen(QPen(QColor("#f0b050"), 1, Qt.DotLine))
+                g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
 
         # Marker
         yk = ym + MASTER

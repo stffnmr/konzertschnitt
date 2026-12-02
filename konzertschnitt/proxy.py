@@ -27,7 +27,7 @@ def kachel_position(index, anzahl):
 
 
 def _signatur(projekt):
-    daten = [projekt.master.datei, str(projekt.fps)] + [
+    daten = [projekt.master.datei, projekt.master.dateigroesse, str(projekt.fps)] + [
         (k.name, t.datei, t.versatz_frames(projekt.fps), t.dateigroesse)
         for k in projekt.kameras for t in k.teile]
     return hashlib.sha1(json.dumps(daten).encode()).hexdigest()

@@ -19,12 +19,12 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar,
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import kdenlive, proxy, sync
 from ..projekt import Marker, Projekt
@@ -148,6 +148,8 @@ class Hauptfenster(QMainWindow):
         a = self._a
         self.a_neu = a("&Neues Projekt …", self.neu_dialog, "Ctrl+N")
         self.a_oeffnen = a("Ö&ffnen …", self.oeffnen_dialog, "Ctrl+O")
+        self.a_import = a("Material &hinzufügen …", self.material_dialog, "Ctrl+I",
+                          "Pultton-Teile, Kameras oder weitere Kamerateile ins Projekt holen")
         self.a_speichern = a("&Speichern", self._speichern, "Ctrl+S")
         self.a_kdenlive = a("Als &Kdenlive exportieren …", self.kdenlive_export, "Ctrl+E",
                             "Schnitt als .kdenlive – zum Feinschliff in Kdenlive")
@@ -225,7 +227,7 @@ class Hauptfenster(QMainWindow):
 
         mb = self.menuBar()
         m = mb.addMenu("&Datei")
-        for x in (self.a_neu, self.a_oeffnen, self.a_speichern, None, self.a_kdenlive, self.a_roh, None,
+        for x in (self.a_neu, self.a_oeffnen, self.a_import, self.a_speichern, None, self.a_kdenlive, self.a_roh, None,
                   self.a_render, self.a_vorschau, None, self.a_ende):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Bearbeiten")
@@ -246,12 +248,13 @@ class Hauptfenster(QMainWindow):
         for akt in list(self.actions()):
             if akt.shortcut().toString():
                 akt.setToolTip(f"{akt.text().replace('&', '')}  ({akt.shortcut().toString()})")
-        for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …"),
+        for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_import, "Material …"),
+                          (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …"),
                           (self.a_rueck, "↶"), (self.a_vor, "↷")):
             akt.setIconText(kurz)
         self.leiste = self.addToolBar("Projekt")
         self.leiste.setObjectName("projekt")
-        for x in (self.a_oeffnen, None, self.a_rueck, self.a_vor, None, self.a_kdenlive, self.a_render):
+        for x in (self.a_oeffnen, self.a_import, None, self.a_rueck, self.a_vor, None, self.a_kdenlive, self.a_render):
             self.leiste.addSeparator() if x is None else self.leiste.addAction(x)
         self.kamera_leiste = self.addToolBar("Kameras")
         self.kamera_leiste.setObjectName("kameras")
@@ -307,7 +310,7 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.projekt_setzen(p, env)
         self._titel()
         offen = [t for k in p.kameras for t in k.teile if t.versatz is None]
-        if offen:
+        if offen or sync.master_noetig(p):
             self.statusBar().showMessage(f"{len(offen)} Teile noch nicht synchron – Sync › Fehlende synchronisieren")
             self.synchronisieren(False)
         else:
@@ -337,7 +340,7 @@ class Hauptfenster(QMainWindow):
         self.setWindowTitle(f"Konzertschnitt – {name}")
 
     def neu_dialog(self):
-        d = NeuDialog(self)
+        d = ImportDialog(self)
         if d.exec() != QDialog.Accepted:
             return
         ziel, master, kameras = d.werte()
@@ -348,6 +351,58 @@ class Hauptfenster(QMainWindow):
             p.speichern()
             return p.pfad
         self._hintergrund("Projekt anlegen", aufgabe, lambda pfad: self.oeffnen(pfad))
+
+    def material_dialog(self):
+        """Material nachträglich hinzufügen: Pultton-Teile, neue Kameras oder
+        weitere Teile vorhandener Kameras. Schnitte bleiben erhalten."""
+        if not self.p:
+            self.neu_dialog()
+            return
+        d = ImportDialog(self, self.p)
+        if d.exec() != QDialog.Accepted:
+            return
+        _, master, kameras = d.werte()
+        self._speichern()
+        for pl in self._player():
+            pl.pause()
+        kopie = copy.deepcopy(self.p)              # die GUI arbeitet derweil am Original weiter
+
+        def aufgabe(arb):
+            kopie.material_hinzufuegen(master, kameras, meldung=arb.meldung.emit)
+            ergebnisse = sync.projekt_synchronisieren(kopie, meldung=arb.meldung.emit)
+            sync.huellkurve_laden(kopie)           # Wellenform vorab, sonst stockt die GUI
+            return kopie, ergebnisse
+        self._hintergrund("Material hinzufügen", aufgabe, lambda erg: self._projekt_uebernehmen(*erg))
+
+    def _projekt_uebernehmen(self, p, ergebnisse):
+        """Ergebnis eines Imports übernehmen (Positionen können sich verschoben
+        haben → Rückgängig-Verlauf beginnt neu)."""
+        if self.trimmen:
+            self.trimmen_setzen(False)
+        self.p = p
+        p.speichern()
+        self.rueck, self.vor = [], []
+        self._kameras_einrichten()
+        self.zeitleiste.projekt_setzen(p, sync.huellkurve_laden(p))
+        self._titel()
+        self._sync_melden(ergebnisse)
+        self._proxy_laden()
+
+    def _sync_melden(self, ergebnisse):
+        p = self.p
+        fps = float(p.fps)
+        zeilen = [f"{k.name} {Path(t.datei).name}: {w}" for k, t, e in ergebnisse for w in e.warnungen(fps)]
+        if len(p.master.teile) > 1:
+            zeilen.append("Pultton-Übergänge:")
+            for f, luecke, methode in p.master_uebergaenge():
+                art = "lückenlos" if abs(luecke) < 0.002 else f"Lücke {luecke:.2f} s" if luecke > 0 \
+                    else f"Überlappung {-luecke:.2f} s"
+                zeilen.append(f"  bei {zeitcode(f, fps)}: {art} ({UEBERGANG.get(methode, methode)})")
+        warnung = any(e.warnungen(fps) for _, _, e in ergebnisse) or \
+            any(m == "geschätzt" for *_, m in p.master_uebergaenge())
+        if zeilen:
+            (QMessageBox.warning if warnung else QMessageBox.information)(
+                self, "Sync", ("Bitte prüfen (Sync › Bericht):\n\n" if warnung else "") + "\n".join(zeilen))
 
     def oeffnen_dialog(self):
         pfad, _ = QFileDialog.getOpenFileName(self, "Projekt öffnen", self.einstellungen.value("zuletzt", ""),
@@ -411,10 +466,9 @@ class Hauptfenster(QMainWindow):
 
         def danach(ergebnisse):
             p.speichern()
+            self.rueck, self.vor = [], []           # Pultton davor → Positionen verschoben
             self.zeitleiste.projekt_setzen(p, sync.huellkurve_laden(p))
-            warn = [f"{k.name} {t.datei}: {w}" for k, t, e in ergebnisse for w in e.warnungen(float(p.fps))]
-            if warn:
-                QMessageBox.warning(self, "Sync", "Bitte prüfen (Sync › Bericht):\n\n" + "\n".join(warn))
+            self._sync_melden(ergebnisse)
             self._proxy_laden()
         self._hintergrund("Synchronisieren", aufgabe, danach)
 
@@ -1117,89 +1171,197 @@ Strg+Z / Strg+Umschalt+Z – Rückgängig / Wiederholen
 Gespeichert wird automatisch."""
 
 
-class NeuDialog(QDialog):
-    def __init__(self, parent=None):
+UEBERGANG = {"kamera": "über Kameras gemessen", "zeitstempel": "aus dem Zeitstempel",
+             "geschätzt": "geschätzt – keine Kamera überbrückt die Stelle", "bezug": "Bezug", "einzig": ""}
+
+VIDEO_FILTER = "Video (*.mts *.MTS *.m2ts *.M2TS *.ts *.mp4 *.MP4 *.mov *.MOV *.mkv *.avi);;Alle (*)"
+TON_FILTER = "Ton (*.wav *.WAV *.flac *.mp3 *.m4a *.aif *.aiff);;Alle (*)"
+
+
+class ImportDialog(QDialog):
+    """Material importieren – für ein neues Projekt (mit Projektdatei) oder
+    nachträglich in ein bestehendes. Was schon im Projekt ist, steht grau da."""
+
+    def __init__(self, parent=None, projekt=None):
         super().__init__(parent)
-        self.setWindowTitle("Neues Projekt")
-        self.resize(700, 480)
+        self.p = projekt
+        self.setWindowTitle("Material hinzufügen" if projekt else "Neues Projekt")
+        self.resize(780, 620)
+        self.einst = QSettings("konzertschnitt", "konzertschnitt")
+        self.master_neu = []          # Pfade
+        self.kameras_neu = {}         # Name → [Pfade]
         v = QVBoxLayout(self)
-        f = QFormLayout()
         self.ziel = QLineEdit()
-        b = QPushButton("…")
-        b.clicked.connect(self._ziel)
+        if not projekt:
+            f = QFormLayout()
+            b = QPushButton("…")
+            b.clicked.connect(self._ziel)
+            h = QHBoxLayout()
+            h.addWidget(self.ziel)
+            h.addWidget(b)
+            f.addRow("Projektdatei", h)
+            v.addLayout(f)
+
+        v.addWidget(self._text("<b>Pultton</b> – eine oder mehrere Dateien. Mehrere Teile ordnet das Programm "
+                               "über die Kameras an (Lücken werden gemessen) und verschmilzt sie zu einer Datei."))
+        self.master_liste = QListWidget()
+        v.addWidget(self.master_liste, 1)
         h = QHBoxLayout()
-        h.addWidget(self.ziel)
-        h.addWidget(b)
-        f.addRow("Projektdatei", h)
-        self.master = QLineEdit()
-        b2 = QPushButton("…")
-        b2.clicked.connect(self._master)
-        h2 = QHBoxLayout()
-        h2.addWidget(self.master)
-        h2.addWidget(b2)
-        f.addRow("Master-Ton (Mischpult)", h2)
-        v.addLayout(f)
-        v.addWidget(QLabel("Kameras (jede Datei = ein Teil, wird einzeln synchronisiert; "
-                           "AVCHD-Folgedateien vorher mit „ks mux“ zusammenfügen):"))
-        self.liste = QListWidget()
-        v.addWidget(self.liste)
-        h3 = QHBoxLayout()
-        plus = QPushButton("Kamera hinzufügen …")
-        plus.clicked.connect(self._kamera)
-        minus = QPushButton("Entfernen")
-        minus.clicked.connect(lambda: self._entfernen())
-        h3.addWidget(plus)
-        h3.addWidget(minus)
-        h3.addStretch()
-        v.addLayout(h3)
+        for text, slot in (("Pultton-Dateien …", self._master), ("Entfernen", self._master_weg)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            h.addWidget(b)
+        h.addStretch()
+        v.addLayout(h)
+
+        v.addWidget(self._text("<b>Kameras</b> – jede Datei ist ein Teil und wird einzeln synchronisiert. "
+                               "Von der Kamera gesplittete Aufnahmen (AVCHD 00000.MTS, 00001.MTS …) einfach "
+                               "alle auswählen – sie werden bündig aneinandergesetzt."))
+        self.baum = QTreeWidget()
+        self.baum.setHeaderHidden(True)
+        v.addWidget(self.baum, 2)
+        h = QHBoxLayout()
+        for text, slot in (("Neue Kamera …", self._kamera), ("Dateien zur gewählten Kamera …", self._dateien),
+                           ("Entfernen", self._kamera_weg)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            h.addWidget(b)
+        h.addStretch()
+        v.addLayout(h)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Importieren" if projekt else "Anlegen")
         bb.accepted.connect(self._pruefen)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        self.kameras = {}
+        self._zeigen()
+
+    @staticmethod
+    def _text(html):
+        l = QLabel(html)
+        l.setWordWrap(True)
+        return l
+
+    def _ordner(self):
+        return self.einst.value("import_ordner", str(Path.home() / "Videos"))
+
+    def _dateien_waehlen(self, titel, filter_):
+        dateien, _ = QFileDialog.getOpenFileNames(self, titel, self._ordner(), filter_)
+        if dateien:
+            self.einst.setValue("import_ordner", str(Path(dateien[0]).parent))
+        return [str(Path(d)) for d in dateien]
 
     def _ziel(self):
-        p, _ = QFileDialog.getSaveFileName(self, "Projektdatei", "projekt.json", "Projekt (*.json)")
+        p, _ = QFileDialog.getSaveFileName(self, "Projektdatei", str(Path(self._ordner()) / "projekt.json"),
+                                           "Projekt (*.json)")
         if p:
             self.ziel.setText(p if p.endswith(".json") else p + ".json")
 
     def _master(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Master-Ton", "", "Ton (*.wav *.flac *.mp3 *.m4a *.aif *.aiff);;Alle (*)")
-        if p:
-            self.master.setText(p)
+        for d in self._dateien_waehlen("Pultton-Dateien", TON_FILTER):
+            if d not in self.master_neu:
+                self.master_neu.append(d)
+        self._zeigen()
+
+    def _master_weg(self):
+        item = self.master_liste.currentItem()
+        if item and item.data(Qt.UserRole):
+            self.master_neu.remove(item.data(Qt.UserRole))
+            self._zeigen()
+
+    def _namen(self):
+        return ([k.name for k in self.p.kameras] if self.p else []) + \
+            [n for n in self.kameras_neu if not self.p or n not in [k.name for k in self.p.kameras]]
 
     def _kamera(self):
         name, ok = QInputDialog.getText(self, "Kamera", "Name (z. B. Hand, Seite, Totale):")
-        if not ok or not name.strip():
+        name = name.strip()
+        if not ok or not name:
             return
-        dateien, _ = QFileDialog.getOpenFileNames(self, f"Dateien von {name}", "",
-                                                  "Video (*.mts *.MTS *.m2ts *.ts *.mp4 *.MP4 *.mov *.MOV *.mkv);;Alle (*)")
+        dateien = self._dateien_waehlen(f"Dateien von {name}", VIDEO_FILTER)
         if dateien:
-            self.kameras[name.strip()] = dateien
+            self.kameras_neu.setdefault(name, [])
+            self.kameras_neu[name] += [d for d in dateien if d not in self.kameras_neu[name]]
             self._zeigen()
 
-    def _entfernen(self):
-        z = self.liste.currentRow()
-        if z >= 0:
-            del self.kameras[list(self.kameras)[z]]
+    def _gewaehlte_kamera(self):
+        item = self.baum.currentItem()
+        if item is None:
+            namen = self._namen()
+            return namen[0] if len(namen) == 1 else None
+        while item.parent():
+            item = item.parent()
+        return item.data(0, Qt.UserRole)
+
+    def _dateien(self):
+        name = self._gewaehlte_kamera()
+        if not name:
+            QMessageBox.information(self, "Kamera", "Erst eine Kamera in der Liste auswählen.")
+            return
+        dateien = self._dateien_waehlen(f"Weitere Dateien von {name}", VIDEO_FILTER)
+        if dateien:
+            self.kameras_neu.setdefault(name, [])
+            self.kameras_neu[name] += [d for d in dateien if d not in self.kameras_neu[name]]
             self._zeigen()
+
+    def _kamera_weg(self):
+        item = self.baum.currentItem()
+        if not item:
+            return
+        datei = item.data(1, Qt.UserRole)
+        name = self._gewaehlte_kamera()
+        if datei:
+            self.kameras_neu[name].remove(datei)
+            if not self.kameras_neu[name]:
+                del self.kameras_neu[name]
+        elif name in self.kameras_neu:
+            del self.kameras_neu[name]
+        self._zeigen()
 
     def _zeigen(self):
-        self.liste.clear()
-        for n, d in self.kameras.items():
-            self.liste.addItem(f"{n}: " + ", ".join(Path(x).name for x in d))
+        grau = QColor("#888")
+        self.master_liste.clear()
+        if self.p:
+            for t in self.p.master.teile:
+                it = QListWidgetItem(f"{Path(t.datei).name}   (im Projekt)")
+                it.setForeground(grau)
+                self.master_liste.addItem(it)
+        for d in self.master_neu:
+            it = QListWidgetItem(f"＋ {Path(d).name}   – {Path(d).parent}")
+            it.setData(Qt.UserRole, d)
+            self.master_liste.addItem(it)
+        self.baum.clear()
+        for name in self._namen():
+            oben = QTreeWidgetItem([name])
+            oben.setData(0, Qt.UserRole, name)
+            if self.p and name in [k.name for k in self.p.kameras]:
+                for t in self.p.kamera(name).teile:
+                    it = QTreeWidgetItem([f"{Path(t.quelle or t.datei).name}   (im Projekt)"])
+                    it.setForeground(0, grau)
+                    oben.addChild(it)
+            else:
+                oben.setText(0, f"＋ {name}  (neue Kamera)")
+            for d in self.kameras_neu.get(name, []):
+                it = QTreeWidgetItem([f"＋ {Path(d).name}   – {Path(d).parent}"])
+                it.setData(1, Qt.UserRole, d)
+                oben.addChild(it)
+            self.baum.addTopLevelItem(oben)
+            oben.setExpanded(True)
 
     def _pruefen(self):
-        if not self.ziel.text() or not self.master.text() or not self.kameras:
-            QMessageBox.warning(self, "Neues Projekt", "Projektdatei, Master-Ton und mindestens eine Kamera angeben.")
-            return
-        if Path(self.ziel.text()).exists():
-            QMessageBox.warning(self, "Neues Projekt", "Projektdatei existiert schon.")
+        if not self.p:
+            if not self.ziel.text() or not self.master_neu or not self.kameras_neu:
+                QMessageBox.warning(self, "Neues Projekt", "Projektdatei, Pultton und mindestens eine Kamera angeben.")
+                return
+            if Path(self.ziel.text()).exists():
+                QMessageBox.warning(self, "Neues Projekt", "Projektdatei existiert schon.")
+                return
+        elif not self.master_neu and not self.kameras_neu:
+            QMessageBox.information(self, "Material hinzufügen", "Noch nichts ausgewählt.")
             return
         self.accept()
 
     def werte(self):
-        return self.ziel.text(), self.master.text(), self.kameras
+        return self.ziel.text(), list(self.master_neu), {n: list(d) for n, d in self.kameras_neu.items()}
 
 
 class SyncBericht(QDialog):
@@ -1215,12 +1377,22 @@ class SyncBericht(QDialog):
         v.addWidget(QLabel("Versatz = Master-Bild, auf dem das erste Bild des Teils liegt. "
                            "Güte > 3 und Streuung < ½ Bild sind gut. Korrektur bildweise möglich."))
         zeilen = [(k, t) for k in projekt.kameras for t in k.teile]
-        self.tab = QTableWidget(len(zeilen), 7)
+        pult = sorted(projekt.master.teile, key=lambda t: t.versatz or 0) if len(projekt.master.teile) > 1 else []
+        self.tab = QTableWidget(len(pult) + len(zeilen), 7)
         self.tab.setHorizontalHeaderLabels(["Kamera", "Datei", "Versatz (Bild)", "Zeit", "Güte",
                                             "Streuung ms", "Drift ppm"])
         self.tab.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.spins = []
-        for z, (k, t) in enumerate(zeilen):
+        for z, t in enumerate(pult):
+            werte = ["Pultton", Path(t.datei).name, "–" if t.versatz is None else f"{t.versatz * float(projekt.fps):.2f}",
+                     "–" if t.versatz is None else zeitcode(round(t.versatz * float(projekt.fps)), float(projekt.fps)),
+                     UEBERGANG.get(t.messung.get("methode"), t.messung.get("methode", "")),
+                     str(t.messung.get("streuung_ms", "–")), ""]
+            for sp, w in enumerate(werte):
+                it = QTableWidgetItem(w)
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                self.tab.setItem(z, sp, it)
+        for z, (k, t) in enumerate(zeilen, len(pult)):
             s = t.sync or {}
             self.tab.setItem(z, 0, QTableWidgetItem(k.name))
             self.tab.setItem(z, 1, QTableWidgetItem(Path(t.datei).name))

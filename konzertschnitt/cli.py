@@ -1,6 +1,7 @@
 """Kommandozeile: ks <befehl> …
 
-  ks neu projekt.json --master Mischpult.wav --kamera Hand Hand/*.ts --kamera Seite Seite/*.MTS
+  ks neu projekt.json --master Pult1.wav Pult2.wav --kamera Hand Hand/*.ts --kamera Stativ Stativ/*.MTS
+  ks hinzufuegen projekt.json [--master Pult3.wav] [--kamera Seite Seite/*.MTS]
   ks mux Stativ.mkv Stativ/00000.MTS Stativ/00001.MTS
   ks sync projekt.json [--alle]
   ks pruefen projekt.json
@@ -29,7 +30,17 @@ def _neu(a):
     p.pfad = ziel.resolve()
     p.speichern()
     print(f"{ziel}: {len(p.kameras)} Kameras, {sum(len(k.teile) for k in p.kameras)} Teile, "
-          f"{p.fps} fps, {p.breite}×{p.hoehe}, Master {p.master.dauer / 60:.1f} min")
+          f"{p.fps} fps, {p.breite}×{p.hoehe}, Pultton {len(p.master.teile)} Teil(e)"
+          + (" – werden beim Sync angeordnet und verschmolzen" if len(p.master.teile) > 1 else ""))
+
+
+def _hinzufuegen(a):
+    from .projekt import Projekt
+    p = Projekt.laden(a.projekt)
+    kameras = {name: dateien for name, *dateien in (a.kamera or [])}
+    n = p.material_hinzufuegen(a.master or [], kameras, umverpacken=not a.original)
+    p.speichern()
+    print(f"{n} neue Teile – jetzt „ks sync {a.projekt}“ (oder in der GUI öffnen)")
 
 
 def _mux(a):
@@ -99,12 +110,21 @@ def main(argv=None):
 
     s = sub.add_parser("neu", help="Projekt anlegen")
     s.add_argument("projekt")
-    s.add_argument("--master", required=True, help="Haupttonspur (Mischpult)")
+    s.add_argument("--master", nargs="+", required=True,
+                   help="Pultton, eine oder mehrere Dateien (werden angeordnet und verschmolzen)")
     s.add_argument("--kamera", nargs="+", action="append", required=True,
                    metavar=("NAME", "DATEI"), help="Kameraname und Dateien (jede Datei = ein Teil)")
     s.add_argument("--original", action="store_true",
                    help="MPEG-TS nicht nach MKV umverpacken (Kdenlive springt darin nicht bildgenau!)")
     s.set_defaults(f=_neu)
+
+    s = sub.add_parser("hinzufuegen", help="Pultton-Teile oder Kameras/Kamerateile nachträglich hinzufügen")
+    s.add_argument("projekt")
+    s.add_argument("--master", nargs="+", help="weitere Pultton-Dateien")
+    s.add_argument("--kamera", nargs="+", action="append", metavar=("NAME", "DATEI"),
+                   help="Kameraname (neu oder vorhanden) und Dateien")
+    s.add_argument("--original", action="store_true")
+    s.set_defaults(f=_hinzufuegen)
 
     s = sub.add_parser("mux", help="Dateien einer durchgehenden Aufnahme verlustfrei zusammenfügen")
     s.add_argument("ziel")

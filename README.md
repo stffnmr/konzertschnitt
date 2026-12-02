@@ -22,14 +22,22 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
 
 ## Ablauf
 
+**In der Oberfläche:** Datei › Neues Projekt (Projektdatei, Pultton, Kameras) –
+später jederzeit **Datei › Material hinzufügen …** (Strg+I) für weitere
+Pultton-Teile, neue Kameras oder weitere Teile einer Kamera. Schnitte bleiben
+dabei erhalten. Sync und Mosaik-Proxy laufen danach automatisch.
+
+**Im Terminal:**
+
 ```bash
-# 1. Projekt anlegen: jede Datei ist ein Teil und wird einzeln synchronisiert.
-#    Von der Kamera gesplittete AVCHD-Folgedateien vorher zusammenfügen:
-ks mux Stativ.mkv Stativ/00000.MTS Stativ/00001.MTS Stativ/00002.MTS
-ks neu konzert.json --master Ton/Mischpult.wav \
+# 1. Projekt anlegen: jede Datei ist ein Teil und wird einzeln synchronisiert
+ks neu konzert.json --master Ton/Pult_1a.wav Ton/Pult_1b.wav Ton/Pult_2.wav \
     --kamera Hand Hand/H1.ts Hand/H2.ts \
     --kamera Seite Seite/H1.MTS Seite/H2.MTS \
-    --kamera Stativ Stativ.mkv
+    --kamera Stativ Stativ/00000.MTS Stativ/00001.MTS Stativ/00002.MTS
+
+# später ergänzen
+ks hinzufuegen konzert.json --kamera Totale Totale/*.MP4 --master Ton/Zugabe.wav
 
 # 2. Schneiden (Sync und Mosaik-Proxy starten beim ersten Öffnen automatisch)
 ks gui konzert.json
@@ -38,6 +46,20 @@ ks gui konzert.json
 ks kdenlive konzert.json Schnitt.kdenlive   # Feinschliff in Kdenlive
 ks render konzert.json Konzert.mp4          # oder direkt rendern
 ```
+
+**Pultton in mehreren Teilen:** Jeder Kamerateil wird gegen jeden
+Pultton-Teil synchronisiert. Läuft eine Kamera über eine Trennstelle, ist
+deren Abstand damit auf unter 1 ms bekannt – „lückenlos“, „Lücke 3,2 s“ oder
+„Überlappung“. Ohne überbrückende Kamera hilft der BWF-Zeitstempel der WAV,
+sonst wird mit 2 s Pause geschätzt (dann hängt im Bild ohnehin nichts über
+die Stelle zusammen). Die Teile werden zu `Arbeitsdateien/Pultton_<Projekt>.wav`
+verschmolzen, Lücken sind still und in der Master-Spur schraffiert. Kommt
+nachträglich Pultton *vor* den bisherigen Anfang, rückt das ganze Projekt
+bildgenau nach hinten. Die Messung steht im Sync-Bericht.
+
+**Von der Kamera gesplittete Aufnahmen** (AVCHD 00000.MTS, 00001.MTS …) einfach
+alle als Teile importieren: Folgeteile werden nach dem Sync bündig gesetzt,
+ohne Lücke oder Doppelbild. `ks mux` ist dafür nicht mehr nötig.
 
 Weitere Befehle: `ks sync` (Kommandozeilen-Sync mit Bericht), `ks pruefen`
 (Dateien nach externer Bearbeitung prüfen, `--uebernehmen`), `ks proxy`,
@@ -100,10 +122,11 @@ bewegt; statt Strg+Alt+Klick geht immer auch C.
 
 ```
 konzertschnitt/
-  projekt.py    Datenmodell (JSON): Master-Zeitachse, Teile mit festem Versatz,
+  projekt.py    Datenmodell (JSON): Master-Zeitachse, Pultton- und Kamerateile mit festem Versatz,
                 Schnittpunkte + oberste Kamera, Auslassungen, Marker
   medien.py     ffprobe/ffmpeg: Untersuchen (exakte Bildanzahl), Ton dekodieren, Muxen
-  sync.py       Ton-Sync: Hüllkurve 100 Hz grob, GCC-PHAT 8 kHz fein, mehrere Fenster
+  sync.py       Ton-Sync: Hüllkurve 100 Hz grob, GCC-PHAT 8 kHz fein, mehrere Fenster;
+                Pultton-Teile anordnen und verschmelzen, Folgeteile bündig
   kdenlive.py   Export .kdenlive (Format 1.04) und Rendern mit melt
   proxy.py      Mosaik-Proxy (alle Kameras im quadratischen Raster + Master-Ton)
   gui/          PySide6: Hauptfenster, Zeitleiste, libmpv-Player

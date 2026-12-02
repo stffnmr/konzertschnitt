@@ -23,7 +23,7 @@ from pathlib import Path
 from . import medien
 
 GLEICH = object()                # schneiden(): Kamera nicht ändern
-FORMAT_VERSION = 2              # 2: Abschnitte dürfen leer sein (kamera None)
+FORMAT_VERSION = 3              # 2: leere Abschnitte (kamera None), 3: Pultton in Teilen, Teil.quelle
 
 
 @dataclass
@@ -36,6 +36,7 @@ class Teil:
     dateigroesse: int = 0
     versatz: float | None = None     # Master-Zeit (s) des ersten Videobilds; None = noch nicht synchron
     sync: dict = field(default_factory=dict)   # Messwerte des letzten Syncs
+    quelle: str = ""                 # Originaldatei, falls umverpackt (erkennt doppelten Import)
 
     def versatz_frames(self, fps):
         return None if self.versatz is None else round(self.versatz * fps)
@@ -56,13 +57,26 @@ class Kamera:
 
 
 @dataclass
-class Master:
+class MasterTeil:
+    """Eine Datei des Pulttons. Mehrere Teile werden zu einer Datei verschmolzen
+    (``Master.datei``); ``versatz`` ist die Lage im verschmolzenen Ton."""
     datei: str
+    dauer: float
+    abtastrate: int = 48000
+    dateigroesse: int = 0
+    versatz: float | None = None     # Master-Zeit (s) der ersten Probe; None = noch nicht angeordnet
+    messung: dict = field(default_factory=dict)   # wie die Lage bestimmt wurde
+
+
+@dataclass
+class Master:
+    datei: str                       # die Datei, mit der gearbeitet wird (bei mehreren Teilen verschmolzen)
     dauer: float
     abtastrate: int = 48000
     dateigroesse: int = 0
     lautstaerke_db: float = 0.0
     stumm: bool = False
+    teile: list[MasterTeil] = field(default_factory=list)
 
 
 @dataclass
@@ -105,49 +119,125 @@ class Projekt:
     # ---------- Laden/Speichern ----------
 
     @classmethod
-    def neu(cls, master_datei, kameras: dict, basis=None, umverpacken=True, meldung=print):
-        """kameras: {Name: [Dateien]} – jede Datei wird ein eigener Teil.
+    def neu(cls, master_dateien, kameras: dict, basis=None, umverpacken=True, meldung=print):
+        """master_dateien: eine Datei oder eine Liste (Pultton in Teilen).
+        kameras: {Name: [Dateien]} – jede Datei wird ein eigener Teil.
         MPEG-TS-Dateien werden nach ``Arbeitsdateien/`` als MKV umverpackt
         (verlustfrei, Originale bleiben unberührt), weil Kdenlive darin nicht
-        bildgenau springt."""
+        bildgenau springt. Mehrere Pultton-Teile werden beim Sync angeordnet
+        und verschmolzen (``sync.master_zusammensetzen``)."""
+        if isinstance(master_dateien, (str, Path)):
+            master_dateien = [master_dateien]
         basis = Path(basis or ".").resolve()
-        m = medien.untersuchen(master_datei)
-        if not m.hat_audio:
-            raise ValueError(f"{master_datei}: keine Tonspur")
-        projekt = None
-        liste = []
-        for name, dateien in kameras.items():
-            kam = Kamera(name=name)
-            for d in dateien:
+        erste = next((d for dateien in kameras.values() for d in dateien), None)
+        if erste is None:
+            raise ValueError("mindestens eine Kamera mit Video nötig")
+        info = medien.untersuchen(erste)
+        if not info.hat_video:
+            raise ValueError(f"{erste}: kein Video")
+        p = cls(fps=info.fps, breite=info.breite, hoehe=info.hoehe, master=Master(datei="", dauer=0.0))
+        p.pfad = basis / "projekt.json"
+        p.schnitt = [Abschnitt(0, None)]          # Wiedergabespur anfangs leer
+        p.material_hinzufuegen(master_dateien, kameras, umverpacken=umverpacken, meldung=meldung)
+        return p
+
+    def material_hinzufuegen(self, master_dateien=(), kameras=None, umverpacken=True, meldung=print):
+        """Pultton-Teile und Kamerateile hinzufügen (auch in ein bestehendes
+        Projekt). Neue Teile sind noch nicht synchron (``versatz`` None);
+        ``sync.projekt_synchronisieren`` ordnet und synchronisiert sie.
+        Gibt die Zahl der neuen Teile zurück."""
+        basis = self.basis
+        neu = 0
+        bekannt = {self.datei(t.datei) for t in self.master.teile}
+        for d in master_dateien:
+            pfad = Path(d).resolve()
+            if pfad in bekannt:
+                meldung(f"Schon im Projekt: {pfad.name}")
+                continue
+            m = medien.untersuchen(pfad)
+            if not m.hat_audio:
+                raise ValueError(f"{d}: keine Tonspur")
+            self.master.teile.append(MasterTeil(datei=_relativ(pfad, basis), dauer=m.dauer,
+                                                abtastrate=m.abtastrate, dateigroesse=m.dateigroesse))
+            bekannt.add(pfad)
+            neu += 1
+        if not self.master.datei and self.master.teile:
+            # vorläufig; bei mehreren Teilen ersetzt der Sync das durch die verschmolzene Datei
+            t = self.master.teile[0]
+            self.master.datei, self.master.dauer, self.master.abtastrate, self.master.dateigroesse = \
+                t.datei, t.dauer, t.abtastrate, t.dateigroesse
+            if len(self.master.teile) == 1:
+                t.versatz, t.messung = 0.0, {"methode": "einzig"}
+        bekannt = {self.datei(t.quelle or t.datei) for k in self.kameras for t in k.teile}
+        for name, dateien in (kameras or {}).items():
+            try:
+                kam = self.kamera(name)
+            except KeyError:
+                kam = Kamera(name=name)
+                self.kameras.append(kam)
+            for d in sorted(dateien, key=lambda x: Path(x).name):
+                quelle = Path(d).resolve()
+                if quelle in bekannt:
+                    meldung(f"Schon im Projekt: {quelle.name}")
+                    continue
+                d = quelle
                 if umverpacken and medien.braucht_umverpacken(d):
-                    ziel = basis / "Arbeitsdateien" / f"{name}_{Path(d).stem}.mkv"
+                    ziel = basis / "Arbeitsdateien" / f"{name}_{quelle.stem}.mkv"
                     if not ziel.exists():
-                        meldung(f"Umverpacken: {d} → {ziel.relative_to(basis)}")
+                        meldung(f"Umverpacken: {quelle.name} → {ziel.relative_to(basis)}")
                         ziel.parent.mkdir(exist_ok=True)
                         medien.muxen(ziel, [d])
                     d = ziel
                 info = medien.untersuchen(d, genau=True)
                 if not info.hat_video:
-                    raise ValueError(f"{d}: kein Video")
-                if projekt is None:
-                    projekt = (info.fps, info.breite, info.hoehe)
-                elif info.fps != projekt[0]:
-                    raise ValueError(f"{d}: {info.fps} fps, Projekt hat {projekt[0]} fps")
+                    raise ValueError(f"{quelle}: kein Video")
+                if info.fps != self.fps:
+                    raise ValueError(f"{quelle.name}: {info.fps} fps, Projekt hat {self.fps} fps")
                 kam.teile.append(Teil(
                     datei=_relativ(d, basis), frames=info.frames, dauer=info.dauer,
                     video_start=info.video_start or 0.0, audio_start=info.audio_start,
-                    dateigroesse=info.dateigroesse))
-            liste.append(kam)
-        if projekt is None:
-            raise ValueError("mindestens eine Kamera mit Video nötig")
-        fps, b, h = projekt
-        p = cls(fps=fps, breite=b, hoehe=h,
-                master=Master(datei=_relativ(master_datei, basis), dauer=m.dauer,
-                              abtastrate=m.abtastrate, dateigroesse=m.dateigroesse),
-                kameras=liste)
-        p.schnitt = [Abschnitt(0, None)]          # Wiedergabespur anfangs leer
-        p.pfad = basis / "projekt.json"
-        return p
+                    dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else ""))
+                bekannt.add(quelle)
+                neu += 1
+        return neu
+
+    def verschieben(self, frames):
+        """Ganzes Projekt um ``frames`` nach hinten schieben (wenn vorn Pultton
+        dazukommt). Kameraversätze rücken um genau dieselbe Zeit mit."""
+        if not frames:
+            return
+        sek = frames / self.fps
+        for k in self.kameras:
+            for t in k.teile:
+                if t.versatz is not None:
+                    t.versatz = float(t.versatz + sek)
+        for a in self.schnitt[1:]:
+            a.ab += frames
+        for a in self.auslassungen:
+            a.von += frames
+            a.bis += frames
+        for m in self.marker:
+            m.bei += frames
+        if self.anfang:
+            self.anfang += frames
+        if self.ende is not None:
+            self.ende += frames
+
+    def master_uebergaenge(self):
+        """Übergänge zwischen Pultton-Teilen: Liste (master_frame, lücke_s,
+        methode). lücke_s < 0 = Überlappung, ≈ 0 = lückenlos."""
+        teile = sorted((t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz)
+        return [(int(round(b.versatz * self.fps)), b.versatz - (a.versatz + a.dauer),
+                 b.messung.get("methode", "?")) for a, b in zip(teile, teile[1:])]
+
+    def master_luecken(self):
+        """Master-Bereiche (von, bis, methode) in Frames ohne Pultton – dort ist
+        der verschmolzene Ton still."""
+        aus = []
+        for f, luecke, methode in self.master_uebergaenge():
+            if luecke > 0.5 / float(self.fps):
+                aus.append((f - int(round(luecke * self.fps)), f, methode))
+        return aus
 
     def als_dict(self):
         d = asdict(self)
@@ -170,7 +260,7 @@ class Projekt:
             raise ValueError("Projekt stammt aus einer neueren Version")
         p = cls(
             fps=Fraction(d["fps"]), breite=d["breite"], hoehe=d["hoehe"],
-            master=Master(**d["master"]),
+            master=Master(**{**d["master"], "teile": [MasterTeil(**t) for t in d["master"].get("teile", [])]}),
             kameras=[Kamera(**{**k, "teile": [Teil(**t) for t in k["teile"]]}) for k in d["kameras"]],
             schnitt=[Abschnitt(**a) for a in d["schnitt"]],
             auslassungen=[Auslassung(**a) for a in d["auslassungen"]],
@@ -178,6 +268,10 @@ class Projekt:
             **{k: d[k] for k in ("anfang", "ende", "ton_blende", "schwarz_blende",
                                  "anfang_schwarz", "ende_schwarz") if k in d})
         p.pfad = pfad.resolve()
+        if not p.master.teile:                   # Format < 3: ein einziger Pultton
+            m = p.master
+            m.teile = [MasterTeil(datei=m.datei, dauer=m.dauer, abtastrate=m.abtastrate,
+                                  dateigroesse=m.dateigroesse, versatz=0.0, messung={"methode": "einzig"})]
         return p
 
     def datei(self, relativ) -> Path:

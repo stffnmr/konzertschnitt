@@ -276,3 +276,24 @@ def test_anfasser_ziehen(sichtbar):
     assert f.p.schnitt[1].ab == 1003 and f.programm.pos == 1003 and f.quelle.pos == 1002
     f.rueckgaengig()                                  # ein Ziehen = ein Rückgängig-Schritt
     assert f.p.schnitt[1].ab == 1000
+
+
+def test_import_dialog_und_uebernahme(fenster, material):
+    import copy
+    from konzertschnitt.gui.hauptfenster import ImportDialog
+    f = fenster
+    ordner, _ = material
+    d = ImportDialog(f, f.p)
+    assert d.master_liste.count() == 1 and d.baum.topLevelItemCount() == 3      # vorhandenes grau
+    d.kameras_neu = {"Hand": [str(ordner / "Hand_H1.ts")], "Neu": [str(ordner / "Seite_H1.mp4")]}
+    d._zeigen()
+    assert d.baum.topLevelItemCount() == 4
+    _, master, kameras = d.werte()
+    assert master == [] and set(kameras) == {"Hand", "Neu"}
+    f.springen(1200)
+    f.kamera_ab_hier("Stativ")
+    kopie = copy.deepcopy(f.p)
+    kopie.kameras[0].teile.append(copy.deepcopy(kopie.kameras[0].teile[0]))
+    f._projekt_uebernehmen(kopie, [])
+    assert f.p is kopie and not f.rueck and f.p.kamera_bei(1200) == "Stativ"
+    assert f.zeitleiste.p is kopie

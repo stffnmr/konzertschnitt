@@ -92,6 +92,22 @@ def untersuchen(pfad, genau=False) -> MedienInfo:
     return info
 
 
+def zeitstempel(pfad):
+    """Aufnahmebeginn in Sekunden seit Mitternacht aus dem BWF-Zeitstempel
+    (WAV von Rekordern/Pulten) oder None."""
+    try:
+        ergebnis = subprocess.run(
+            [FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(pfad)],
+            capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError:
+        return None
+    daten = json.loads(ergebnis.stdout)
+    tags = {k.lower(): v for k, v in daten.get("format", {}).get("tags", {}).items()}
+    rate = next((int(s.get("sample_rate", 0)) for s in daten.get("streams", []) if s.get("codec_type") == "audio"), 0)
+    wert = _zahl(tags.get("time_reference"))
+    return wert / rate if wert and rate else None
+
+
 def frames_zaehlen(pfad) -> int:
     """Exakte Bildanzahl durch Durchzählen der Pakete (langsam, aber sicher)."""
     ergebnis = subprocess.run(
