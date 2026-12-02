@@ -61,7 +61,8 @@ class Korb(QWidget):
         self.baum.itemDoubleClicked.connect(self._doppelklick)
         sv.addWidget(self.baum, 1)
         f = fenster
-        for zeile in ((f.a_import, f.a_passend, f.a_alles_auto),
+        for zeile in ((f.a_import, f.a_analysieren),
+                      (f.a_passend, f.a_alles_auto),
                       (f.a_vorschlag_ok, f.a_vorschlag_weiter, f.a_vorschlag_weg),
                       (f.a_ausrichten, f.a_zurueck_korb)):
             h = QHBoxLayout()
@@ -84,8 +85,16 @@ class Korb(QWidget):
 
     # ---------- Anzeige ----------
 
-    def gewaehlte_teile(self):
-        return [it.data(0, Qt.UserRole) for it in self.baum.selectedItems() if it.data(0, Qt.UserRole) is not None]
+    def gewaehlte_teile(self, gruppen=False):
+        """Gewählte Clips; mit ``gruppen`` zählt eine gewählte Kamera als alle ihre Clips."""
+        aus = []
+        for it in self.baum.selectedItems():
+            t = it.data(0, Qt.UserRole)
+            if t is not None:
+                aus.append(t)
+            elif gruppen:
+                aus += [it.child(i).data(0, Qt.UserRole) for i in range(it.childCount())]
+        return list({id(t): t for t in aus}.values())
 
     def aktualisieren(self):
         p = self.f.p

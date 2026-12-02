@@ -388,3 +388,18 @@ def test_ausrichten_vor_den_anfang_und_ablegen(fenster):
     assert round(h2.versatz * 25) == 3000
     f.ausrichten_setzen(False)
     assert not f.zeitleiste.entsperrt
+
+
+def test_analyse_anwenden_teilen_rueckgaengig(fenster):
+    f = fenster
+    k = f.p.kamera("Stativ")
+    t = k.teile[0]
+    v = t.versatz
+    f._analyse_anwenden([], {id(t): (k, t, [1000, 2000])})
+    _warten(f)
+    teile = f.p.kamera("Stativ").teile
+    assert [(x.beginn, x.frames) for x in teile] == [(0, 1000), (1000, 1000), (2000, t.frames - 2000)]
+    assert teile[1].versatz == pytest.approx(v + 40.0)            # Lage bleibt erhalten
+    assert "Geteilt (Stativ)" in f.korb.protokoll.toPlainText()
+    f.rueckgaengig()
+    assert len(f.p.kamera("Stativ").teile) == 1

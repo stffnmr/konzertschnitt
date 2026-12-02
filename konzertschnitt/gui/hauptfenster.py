@@ -32,9 +32,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import kdenlive, proxy, sync
+from .. import analyse, kdenlive, proxy, sync
 from ..projekt import Marker, MasterTeil, Projekt
 from .bedienleiste import Bedienleiste, Bildlauf
+from .analyse import AnalyseDialog
 from .korb import Korb
 from .player import Player
 from .zeitleiste import PPF_TRIM, Zeitleiste, farbe, zeitcode
@@ -257,6 +258,9 @@ class Hauptfenster(QMainWindow):
         self.a_ausrichten = a("Material &ausrichten", lambda an: self.ausrichten_setzen(an), "A",
                               "Modus: Clips verschieben, aus dem Korb ablegen – nur in entsperrten Spuren")
         self.a_ausrichten.setCheckable(True)
+        self.a_analysieren = a("Material a&nalysieren …", self.material_analysieren,
+                               tip="Gewählte Dateien/Kamera: mehrere Takes in einer Datei? Gehören Dateien zusammen?")
+        self.a_analysieren.setIconText("Material analysieren …")
         self.a_zurueck_korb = a("Zurück in den Korb", self.zurueck_in_korb,
                                 tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten, Spur entsperrt)")
         for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Alles automatisch"),
@@ -280,7 +284,7 @@ class Hauptfenster(QMainWindow):
                   self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh, None, self.a_einst):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
-        for x in (self.a_import, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
+        for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
                   self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
@@ -741,6 +745,72 @@ class Hauptfenster(QMainWindow):
         self._geaendert()
         if not self.ausrichten:
             self.vorschau_aktualisieren()
+
+    # ================= Material analysieren =================
+
+    def material_analysieren(self):
+        """Gewählte Kameradateien untersuchen (liest nur) und die Vorschläge
+        im Bericht zum Ankreuzen zeigen."""
+        if not self.p:
+            return
+        teile = [t for t in self.korb.gewaehlte_teile(gruppen=True) if not isinstance(t, MasterTeil)]
+        if not teile:
+            QMessageBox.information(self, "Material analysieren",
+                                    "Im Korb Dateien oder eine ganze Kamera auswählen (Strg/Umschalt für mehrere).")
+            return
+        kopie = copy.deepcopy(self.p)
+        hin = self._zuordnung(kopie, self.p)
+        rueck = self._zuordnung(self.p, kopie)
+        paare = [(kopie.spur_von(hin[id(t)]), hin[id(t)]) for t in teile]
+        paare.sort(key=lambda kt: (kopie.kameras.index(kt[0]), Path(kt[1].quelle or kt[1].datei).name, kt[1].beginn))
+        self.protokoll(f"Material analysieren: {len(paare)} Datei(en) …")
+
+        def aufgabe(arb):
+            return analyse.analysieren(kopie, paare, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
+
+        def danach(berichte):
+            for b in berichte:                           # zurück auf die Originale
+                b.teil = rueck[id(b.teil)]
+                b.kamera = self.p.spur_von(b.teil)
+                self.protokoll(f"Analyse {b.kamera.name} · {b.teil.name}: {b.zusammenfassung}"
+                               + (f"; {b.anschluss}" if b.anschluss else ""))
+            d = AnalyseDialog(self.p, berichte, self)
+            if d.exec() == QDialog.Accepted:
+                self._analyse_anwenden(*d.ergebnis())
+        self._hintergrund("Material analysieren", aufgabe, danach)
+
+    def _analyse_anwenden(self, zusammen, teilen):
+        if not zusammen and not teilen:
+            return
+        vorher = self._zustand()
+        kopie = copy.deepcopy(self.p)
+        hin = self._zuordnung(kopie, self.p)
+        z = [(kopie.kamera(k.name), [hin[id(t)] for t in teile]) for k, teile in zusammen]
+        t_ = [(kopie.kamera(k.name), hin[id(t)], frames) for k, t, frames in teilen.values()]
+        for pl in self._player():
+            pl.pause()
+
+        def aufgabe(arb):
+            zeilen = []
+            ersetzt = {}
+            for k, teile in z:
+                neu = analyse.zusammenfuegen(kopie, k, teile, meldung=arb.meldung.emit)
+                zeilen.append(f"Zusammengefügt ({k.name}): {' + '.join(t.name for t in teile)} → {neu.name}")
+                for t in teile:
+                    ersetzt[id(t)] = neu
+            for k, t, frames in t_:
+                if id(t) in ersetzt:              # wurde gerade zusammengefügt – Schnitte gelten für die erste Datei
+                    t = ersetzt[id(t)]
+                stuecke = analyse.teilen(kopie, k, t, frames)
+                zeilen.append(f"Geteilt ({k.name}): {t.name} → {len(stuecke)} Teil-Clips")
+            return kopie, zeilen
+
+        def danach(erg):
+            kopie, zeilen = erg
+            self._projekt_uebernehmen(kopie, [], vorher)
+            for zeile in zeilen:
+                self.protokoll(zeile)
+        self._hintergrund("Analyse anwenden", aufgabe, danach)
 
     # ================= Material ausrichten =================
 
@@ -1547,7 +1617,16 @@ class Hauptfenster(QMainWindow):
         super().closeEvent(e)
 
 
-HILFE = """Wiedergabespur (oben): nur was dort liegt, kommt ins Video – leer = schwarz.
+HILFE = """Material (links): Import legt nur in den Korb – es passiert nichts automatisch.
+Material analysieren – gewählte Dateien: mehrere Takes in einer Datei? Gehören Dateien zusammen?
+Passend einfügen (Strg+P) – Vorschläge per Ton, gestrichelt in der Spur;
+    Strg+Enter übernehmen, N nächster Treffer, Verwerfen im Korb
+A – Material ausrichten: 🔒 im Spurkopf entsperrt eine Spur; dort Clips ziehen oder
+    ←/→ (Umschalt 5, Alt 1 s), nie über Nachbarn; vor den Anfang → Projekt rückt nach hinten;
+    Clips aus dem Korb in ihre Spur ziehen; Entf = zurück in den Korb
+Protokoll – jede Aktion in einer Zeile
+
+Wiedergabespur (oben): nur was dort liegt, kommt ins Video – leer = schwarz.
 Jede Kamera bleibt in ihrer eigenen Spur, außer sie liegt gerade oben.
 
 Leertaste – Abspielen/Pause

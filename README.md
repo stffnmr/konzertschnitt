@@ -22,49 +22,44 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
 
 ## Ablauf
 
-**In der Oberfläche:** Datei › Neues Projekt (Projektdatei, Pultton, Kameras) –
-später jederzeit **Datei › Material hinzufügen …** (Strg+I) für weitere
-Pultton-Teile, neue Kameras oder weitere Teile einer Kamera. Schnitte bleiben
-dabei erhalten. Sync und Mosaik-Proxy laufen danach automatisch.
+1. **Datei › Neues Projekt** (Projektdatei, Pultton, Kameras) oder später
+   **Material › Material hinzufügen …** (Strg+I). Der Import legt alles in den
+   **Korb** (linke Seitenleiste). Der erste Pultton-Teil legt die Zeitachse
+   fest, sonst passiert nichts automatisch.
+2. **Material analysieren** (Dateien oder eine ganze Kamera im Korb wählen):
+   je Datei ein Bericht – „durchgehende Aufnahme“, „enthält vermutlich 8
+   Takes“, „schließt lückenlos an … an“. Die Vorschläge (zusammenfügen,
+   an diesen Stellen teilen) werden angekreuzt angewendet; die Schnitte lassen
+   sich vorher in der Clip-Ansicht prüfen und verschieben.
+3. **Passend einfügen** (Strg+P): per Ton bis zu drei mögliche Stellen je Clip,
+   gestrichelt in der Spur (rot = überlappt). Übernehmen, nächster Treffer
+   (N) oder verwerfen. „Alles automatisch“ übernimmt die besten sicheren.
+4. **Material ausrichten** (A), nur wenn die Automatik versagt: Spur per 🔒
+   entsperren, Clip ziehen oder bildweise mit ←/→ rücken. Die Wellenform des
+   Kameratons liegt orange über dem Pultton. Clips lassen sich nicht über
+   Nachbarn schieben; wer einen Clip vor den Anfang zieht, schiebt das ganze
+   Projekt nach hinten. Danach wird die Vorschau einmal erneuert.
+5. **Schneiden** (Wiedergabespur, Multicam, Schnittmodus, T) – siehe unten.
+6. **Ausgabe:** Datei › Als Kdenlive exportieren bzw. Rendern.
 
-**Im Terminal:**
+Im **Protokoll** (Reiter neben dem Korb, auch `<Projekt>.cache/protokoll.txt`)
+steht jede Aktion in einer Zeile.
 
-```bash
-# 1. Projekt anlegen: jede Datei ist ein Teil und wird einzeln synchronisiert
-ks neu konzert.json --master Ton/Pult_1a.wav Ton/Pult_1b.wav Ton/Pult_2.wav \
-    --kamera Hand Hand/H1.ts Hand/H2.ts \
-    --kamera Seite Seite/H1.MTS Seite/H2.MTS \
-    --kamera Stativ Stativ/00000.MTS Stativ/00001.MTS Stativ/00002.MTS
+**Pultton in mehreren Teilen:** Weitere Teile liegen im Korb. „Passend
+einfügen“ findet ihre Lage über bereits platzierte Kameras, die über sie
+laufen (sonst BWF-Zeitstempel); geht beides nicht, legt man sie beim
+Ausrichten von Hand ab. Die Teile werden zu `Arbeitsdateien/Pultton_<Projekt>.wav`
+verschmolzen, Lücken sind still und in der Pultton-Spur schraffiert.
 
-# später ergänzen
-ks hinzufuegen konzert.json --kamera Totale Totale/*.MP4 --master Ton/Zugabe.wav
+**Analyse – woran sie Takes erkennt:** Zeitstempel-Sprünge in der Datei
+(Aufnahmepause), harte Bildwechsel und – entscheidend – Sprünge im Versatz
+des Kameratons gegen den Pultton (30-s-Fenster). Bildwechsel ohne Tonsprung
+gelten als Schwenk und werden nicht vorgeschlagen. Zusammengehörende Dateien
+erkennt sie an lückenlosen Zeitstempeln oder daran, dass der Ton dort
+weitergeht, wo die vorige Datei endet.
 
-# 2. Schneiden (Sync und Mosaik-Proxy starten beim ersten Öffnen automatisch)
-ks gui konzert.json
-
-# 3. Ausgabe
-ks kdenlive konzert.json Schnitt.kdenlive   # Feinschliff in Kdenlive
-ks render konzert.json Konzert.mp4          # oder direkt rendern
-```
-
-**Pultton in mehreren Teilen:** Jeder Kamerateil wird gegen jeden
-Pultton-Teil synchronisiert. Läuft eine Kamera über eine Trennstelle, ist
-deren Abstand damit auf unter 1 ms bekannt – „lückenlos“, „Lücke 3,2 s“ oder
-„Überlappung“. Ohne überbrückende Kamera hilft der BWF-Zeitstempel der WAV,
-sonst wird mit 2 s Pause geschätzt (dann hängt im Bild ohnehin nichts über
-die Stelle zusammen). Die Teile werden zu `Arbeitsdateien/Pultton_<Projekt>.wav`
-verschmolzen, Lücken sind still und in der Master-Spur schraffiert. Kommt
-nachträglich Pultton *vor* den bisherigen Anfang, rückt das ganze Projekt
-bildgenau nach hinten. Die Messung steht im Sync-Bericht.
-
-**Von der Kamera gesplittete Aufnahmen** (AVCHD 00000.MTS, 00001.MTS …) einfach
-alle als Teile importieren: Folgeteile werden nach dem Sync bündig gesetzt,
-ohne Lücke oder Doppelbild. `ks mux` ist dafür nicht mehr nötig.
-
-Weitere Befehle: `ks sync` (Kommandozeilen-Sync mit Bericht), `ks pruefen`
-(Dateien nach externer Bearbeitung prüfen, `--uebernehmen`), `ks proxy`,
-`ks kdenlive --rohspuren` (alle Kameras synchron und ungeschnitten, zum
-Arbeiten wie bisher in Kdenlive).
+**Im Terminal:** `ks neu`, `ks hinzufuegen` (in den Korb), `ks sync` (= alles
+automatisch einfügen), `ks kdenlive`, `ks render`, `ks pruefen`, `ks proxy`.
 
 ## Bedienung (F1 im Programm)
 
