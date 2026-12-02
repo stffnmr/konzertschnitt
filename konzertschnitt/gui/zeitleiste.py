@@ -19,8 +19,8 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
   entsperrten Spur lassen sich Clips verschieben – nie über einen Nachbarn,
   vor den Anfang nur durch Verschieben des ganzen Projekts. Clips aus dem
   Korb werden in ihre Spur gezogen. Vorschläge erscheinen gestrichelt.
-* Abspielkopf: Klick/Ziehen im Lineal, in Pultton- oder Lieder-Zeile oder die
-  Abspiellinie selbst ziehen. Ein Klick in eine Spur wählt nur (bewegt ihn nicht).
+* Abspielkopf: nur Klick/Ziehen im Zeitlineal. Ein Klick in eine Spur wählt nur.
+* Mauslinie: eine feine Linie folgt der Maus bildgenau, Zeit oben im Lineal.
 * Umschalt+Ziehen → Bereich markieren
 * Mausrad → verschieben, Strg+Mausrad → zoomen, mittlere Maustaste ziehen → verschieben
 * Auge/Lautsprecher im Spurkopf → Spur unsichtbar/stumm
@@ -559,6 +559,19 @@ class Zeitleiste(QWidget):
             for a0, a1 in self.achse.stuecke(von, bis):
                 g.fillRect(QRectF(self._xa(a0), self._maus.y() - 12, (a1 - a0) * self.ppf, 24), c)
 
+        # Mauslinie: zeigt bildgenau, wo die Maus steht (Zeit oben im Lineal)
+        if self._maus is not None and self._maus.x() >= KOPF and self.schnittmarke is None:
+            mf = self._frame(self._maus.x())
+            x = self._x(mf)
+            g.setPen(QPen(QColor(220, 220, 220, 140), 1, Qt.DashLine))
+            g.drawLine(QPointF(x, LINEAL), QPointF(x, unten))
+            text = zeitcode(mf, fps)
+            g.fillRect(QRectF(x + 2, LINEAL - 13, 74, 12), QColor(40, 40, 40, 220))
+            g.setPen(QColor("#ddd"))
+            g.setFont(QFont("DejaVu Sans Mono", 8))
+            g.drawText(QRectF(x + 4, LINEAL - 13, 72, 12), Qt.AlignVCenter, text)
+            g.setFont(QFont("DejaVu Sans", 9))
+
         # Abspielkopf und Schnittmarke
         x = self._x(self.position)
         if x >= KOPF:
@@ -699,10 +712,6 @@ class Zeitleiste(QWidget):
         if self._ziehen and self._ziehen[0] == "clip":
             self.setCursor(Qt.ClosedHandCursor)
             return
-        if pos is not None and pos.x() >= KOPF and self._zeile(pos.y())[0] in ("kamera", "wiedergabe") \
-                and abs(pos.x() - self._x(self.position)) <= 4 and not self.trimmen:
-            self.setCursor(Qt.SplitHCursor)        # Abspiellinie greifbar
-            return
         if pos is not None and self.ausrichten and pos.x() >= KOPF:
             art, i = self._zeile(pos.y())
             if art in ("kamera", "master"):
@@ -812,16 +821,13 @@ class Zeitleiste(QWidget):
             self._schnitt_gemerkt = False
             self.aktiver_schnitt = s
             self.schnittGewaehlt.emit(s)
-        elif art in ("kamera", "wiedergabe") and abs(x - self._x(self.position)) <= 4:
-            self._ziehen = ("kopf",)               # die Abspiellinie selbst gegriffen
         elif art in ("kamera", "wiedergabe"):
             # Klick in eine Spur wählt nur – der Abspielkopf bleibt stehen (wie in
-            # Premiere/Resolve/Kdenlive); gesetzt wird er im Lineal, in Pultton-
-            # und Lieder-Zeile oder durch Ziehen der Abspiellinie.
+            # Premiere/Resolve/Kdenlive); gesetzt wird er nur im Zeitlineal.
             if art == "kamera":
                 self.spurGewaehlt.emit(i, False)
             self._ziehen = ("klick", art, i, x, y, frame)
-        else:
+        elif art in ("lineal", "griff"):
             self._ziehen = ("kopf",)
             self.positionGewaehlt.emit(max(0, frame))
         self.update()
@@ -835,6 +841,7 @@ class Zeitleiste(QWidget):
             if self.schnittmarke is not None and x >= KOPF:
                 self.schnittmarkeBewegt.emit(max(0, self._frame(x)))
             self._cursor(e.position())
+            self.update()                          # Mauslinie folgt
             return
         if self._ziehen[0] == "schieben":
             _, x0, links0 = self._ziehen

@@ -250,7 +250,7 @@ def test_maus_clip_hoch_und_nach_hause(sichtbar):
 
 def test_spurklick_bewegt_abspielkopf_nicht(sichtbar):
     """Wie in Premiere/Resolve/Kdenlive: Spuren wählen nur; der Abspielkopf
-    kommt aus dem Lineal (bzw. Pultton-/Lieder-Zeile) oder durch Ziehen der Linie."""
+    kommt nur aus dem Zeitlineal."""
     from konzertschnitt.gui import zeitleiste as zl
     f = sichtbar
     z = f.zeitleiste
@@ -266,11 +266,13 @@ def test_spurklick_bewegt_abspielkopf_nicht(sichtbar):
     _maus(z, "zug", z._x(900), zl.LINEAL / 2)
     _maus(z, "los", z._x(900), zl.LINEAL / 2)
     assert abs(z.position - 900) <= 2
-    x = z._x(z.position)                                # Abspiellinie in einer Spur greifen
-    _maus(z, "druck", x + 1, y)
+    for zeile in (zl.SPUREN_Y + 3 * zl.SPUR + 10, zl.SPUREN_Y + 3 * zl.SPUR + zl.MASTER + 5):   # Pultton, Lieder
+        _maus(z, "druck", z._x(1500), zeile)
+        _maus(z, "los", z._x(1500), zeile)
+    _maus(z, "druck", z._x(z.position) + 1, y)          # auch die Linie in einer Spur greift nicht
     _maus(z, "zug", z._x(1500), y)
     _maus(z, "los", z._x(1500), y)
-    assert abs(z.position - 1500) <= 2
+    assert abs(z.position - 900) <= 2                   # nur das Lineal setzt den Abspielkopf
 
 def test_tasten_strg_alt(sichtbar, monkeypatch):
     from PySide6.QtCore import QEvent, Qt
