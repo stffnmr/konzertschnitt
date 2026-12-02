@@ -40,7 +40,8 @@ from .korb import Korb
 from .player import Player
 from .zeitleiste import PPF_TRIM, Zeitleiste, farbe, zeitcode
 
-ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "master")
+ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "master",
+           "ton_blende", "schwarz_blende", "anfang_schwarz", "ende_schwarz", "breite", "hoehe")
 
 
 class Hauptfenster(QMainWindow):
@@ -489,7 +490,7 @@ class Hauptfenster(QMainWindow):
         if not neue:
             self.protokoll("Import: nichts Neues")
             return
-        self._merken()
+        self._merken("Import")
         kameras_vorher = [k.name for k in p.kameras]
         bekannt = {p.datei(t.datei) for t in p.master.teile} | \
             {p.datei(t.quelle or t.datei) for k in p.kameras for t in k.teile}
@@ -596,6 +597,14 @@ class Hauptfenster(QMainWindow):
         if not self.p or not self.p.im_korb():
             self.statusBar().showMessage("Der Korb ist leer", 3000)
             return
+        n = len(self.p.im_korb())
+        if QMessageBox.question(self, "Alles automatisch", f"{n} Clip(s) im Korb automatisch platzieren?\n\n"
+                                "Je Clip wird der beste sichere Treffer übernommen. Jede Platzierung steht im "
+                                "Protokoll; Strg+Z macht alles auf einmal rückgängig.",
+                                QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        self._auto_vorher = self._zustand()
+        self._auto_vorher["_was"] = "Alles automatisch"
         self.protokoll("Alles automatisch einfügen …")
         self.passend_einfuegen(alle=True, automatisch=True)
 
@@ -710,8 +719,10 @@ class Hauptfenster(QMainWindow):
             if not sicher:
                 continue
             e = sicher[0]
-            if not platziert:
-                self._merken()
+            if getattr(self, "_auto_vorher", None) is not None:      # alle Runden = ein Rückgängig-Schritt
+                self.rueck.append(self._auto_vorher)
+                self.vor.clear()
+                self._auto_vorher = None
             info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
                      "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
                     else {**e.als_dict(), "methode": "auto"})
@@ -756,13 +767,24 @@ class Hauptfenster(QMainWindow):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]
         return gewaehlt or list(self.vorschlaege.values())
 
+    def _alle_bestaetigen(self, was):
+        """Ohne Auswahl wirken Übernehmen/Verwerfen auf alle – ab zwei nachfragen."""
+        ziele = self._vorschlag_ziele()
+        gewaehlt = any(id(t) in self.vorschlaege for t in self.korb.gewaehlte_teile())
+        if gewaehlt or len(ziele) < 2:
+            return ziele
+        if QMessageBox.question(self, "Vorschläge", f"Keine Auswahl im Korb – alle {len(ziele)} Vorschläge {was}?",
+                                QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+            return []
+        return ziele
+
     def vorschlag_uebernehmen(self):
         if not self.p or not self.vorschlaege:
             self.statusBar().showMessage("Keine Vorschläge – erst „Passend einfügen“", 3000)
             return
         fps = float(self.p.fps)
         gemerkt = False
-        for t, liste, i in self._vorschlag_ziele():
+        for t, liste, i in self._alle_bestaetigen("übernehmen"):
             del self.vorschlaege[id(t)]
             if not liste:
                 continue
@@ -772,7 +794,7 @@ class Hauptfenster(QMainWindow):
                 self.protokoll(f"Nicht übernommen: {self._teil_name(t)} überlappt – Vorschlag verworfen")
                 continue
             if not gemerkt:
-                self._merken()
+                self._merken("Vorschläge übernehmen")
                 gemerkt = True
             sync_info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
                           "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
@@ -796,7 +818,7 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.zeigen(self.zeitleiste.position)
 
     def vorschlag_verwerfen(self):
-        for t, _, _ in self._vorschlag_ziele():
+        for t, _, _ in self._alle_bestaetigen("verwerfen"):
             del self.vorschlaege[id(t)]
             self.protokoll(f"Vorschlag verworfen: {self._teil_name(t)}")
         self._geister()
@@ -918,7 +940,7 @@ class Hauptfenster(QMainWindow):
             if not any(t is x for x in k.teile):
                 continue
             if not gemerkt:
-                self._merken()
+                self._merken("Analyse anwenden")
                 gemerkt = True
             stuecke = analyse.teilen(self.p, k, t, frames)
             self.protokoll(f"Geteilt ({k.name}): {t.name} → {len(stuecke)} Teil-Clips")
@@ -1413,6 +1435,10 @@ class Hauptfenster(QMainWindow):
             self._modus_tasten()
         elif t == QEvent.KeyPress and self._wiedergabe_taste(ev):
             return True
+        elif t == QEvent.ShortcutOverride and QApplication.focusWidget() is self.korb.baum and \
+                ev.key() in KORB_TASTEN:
+            ev.accept()                 # Entf, ↑/↓, Enter, Tab … gehören dann dem Korb, nicht der Zeitleiste
+            return True
         return False
 
     def _wiedergabe_taste(self, ev):
@@ -1499,7 +1525,7 @@ class Hauptfenster(QMainWindow):
         if f <= 0 or self.p.schnitt_bei(f) is not None:
             self.statusBar().showMessage("Hier liegt schon ein Schnitt", 3000)
             return
-        self._merken()
+        self._merken(f"Schnitt bei {zeitcode(f, self._fps())}")
         self.p.schneiden(f)
         self._geaendert()
         self.statusBar().showMessage(f"Schnitt bei {zeitcode(f, self._fps())}", 3000)
@@ -1558,10 +1584,18 @@ class Hauptfenster(QMainWindow):
         if s is None:
             return
         alt = self.p.schnitt[s].ab
-        self._merken()
+        import time
+        jetzt = time.monotonic()
+        neu = getattr(self, "_rueck_schritt", None)
+        zusammen = neu is not None and neu[0] == s and jetzt - neu[1] < 2.0 and self.rueck
+        if not zusammen:           # mehrere Pfeilschritte am selben Schnitt = ein Rückgängig-Schritt
+            self._merken()
+            self.rueck[-1]["_was"] = f"Schnitt bei {zeitcode(alt, self._fps())} verschoben"
         self.p.schnitt_verschieben(s, alt + n)
+        self._rueck_schritt = (s, jetzt)
         if self.p.schnitt[s].ab == alt:
-            self.rueck.pop()
+            if not zusammen:
+                self.rueck.pop()
             self.statusBar().showMessage("Weiter geht es nicht – der Nachbarschnitt liegt im Weg", 3000)
             return
         self._geaendert()
@@ -1570,13 +1604,19 @@ class Hauptfenster(QMainWindow):
 
     # ================= Schnitt =================
 
-    def _merken(self):
+    def _merken(self, was=""):
+        """Rückgängig-Punkt anlegen. ``was`` beschreibt die folgende Änderung –
+        sie steht im Protokoll und wird beim Rückgängigmachen genannt."""
         if not self.p:
             return
         self._aenderungen += 1
-        self.rueck.append(self._zustand())
+        z = self._zustand()
+        z["_was"] = was
+        self.rueck.append(z)
         self.rueck = self.rueck[-500:]
         self.vor.clear()
+        if was:
+            self.protokoll(was)
 
     def _zustand(self):
         return {k: copy.deepcopy(getattr(self.p, k)) for k in ZUSTAND}
@@ -1606,13 +1646,23 @@ class Hauptfenster(QMainWindow):
 
     def rueckgaengig(self):
         if self.p and self.rueck:
-            self.vor.append(self._zustand())
-            self._herstellen(self.rueck.pop())
+            alt = self.rueck.pop()
+            jetzt = self._zustand()
+            jetzt["_was"] = alt.get("_was", "")
+            self.vor.append(jetzt)
+            self._herstellen(alt)
+            self.protokoll("Rückgängig" + (f": {alt['_was']}" if alt.get("_was") else ""))
+        elif self.p:
+            self.statusBar().showMessage("Nichts mehr rückgängig zu machen", 3000)
 
     def wiederholen(self):
         if self.p and self.vor:
-            self.rueck.append(self._zustand())
-            self._herstellen(self.vor.pop())
+            alt = self.vor.pop()
+            jetzt = self._zustand()
+            jetzt["_was"] = alt.get("_was", "")
+            self.rueck.append(jetzt)
+            self._herstellen(alt)
+            self.protokoll("Wiederholt" + (f": {alt['_was']}" if alt.get("_was") else ""))
 
     def _geaendert(self):
         self.zeitleiste.neu_berechnen()
@@ -1632,7 +1682,7 @@ class Hauptfenster(QMainWindow):
         f = self._jetzt()
         if self.p.kamera_bei(f) == name:
             return
-        self._merken()
+        self._merken(f"Ab {zeitcode(f, self._fps())}: {name or 'schwarz'} in der Wiedergabe")
         self.p.umschalten(f, name)
         self._geaendert()
 
@@ -1644,7 +1694,7 @@ class Hauptfenster(QMainWindow):
         """Clip in die Wiedergabespur legen (None: nach Hause schicken)."""
         if not self.p or self.p.kamera_bei(frame) == name:
             return
-        self._merken()
+        self._merken(f"Abschnitt bei {zeitcode(frame, self._fps())}: {name or 'nach Hause (schwarz)'}")
         self.p.kamera_setzen(frame, name)
         self._geaendert()
 
@@ -1672,7 +1722,7 @@ class Hauptfenster(QMainWindow):
             return
         s = self._aktiver()
         if s is not None:
-            self._merken()
+            self._merken(f"Schnitt bei {zeitcode(self.p.schnitt[s].ab, self._fps())} entfernt")
             self.p.schnitt_loeschen(s)
             self.zeitleiste.aktiver_schnitt = None
             self._geaendert()
@@ -1680,12 +1730,16 @@ class Hauptfenster(QMainWindow):
             if nachbar:
                 self._schnitt_waehlen(nachbar)
             return
-        i = self.p.abschnitt_index(self.zeitleiste.position)
-        # Schnitt genau am Abspielkopf oder am Beginn des aktuellen Abschnitts
-        if i > 0:
-            self._merken()
-            self.p.schnitt_loeschen(i)
-            self._geaendert()
+        f = self.zeitleiste.position
+        i = self.p.schnitt_bei(f)
+        if i is None:
+            # nicht stillschweigend einen anderen (evtl. unsichtbaren) Schnitt löschen
+            self.statusBar().showMessage("Kein Schnitt am Abspielkopf – ↑/↓ springt zum Schnitt, "
+                                         "T zum Bearbeiten", 4000)
+            return
+        self._merken(f"Schnitt bei {zeitcode(f, self._fps())} entfernt")
+        self.p.schnitt_loeschen(i)
+        self._geaendert()
 
     def _schnitt_springen(self, richtung):
         if not self.p:
@@ -1716,14 +1770,14 @@ class Hauptfenster(QMainWindow):
         von, bis = sorted(self.zeitleiste.auswahl)
         if bis - von < 1:
             return
-        self._merken()
+        self._merken(f"Auslassen {zeitcode(von, self._fps())} – {zeitcode(bis, self._fps())}" + (" mit Schwarzblende" if schwarz else ""))
         self.p.auslassen(von, bis, schwarz)
         self.zeitleiste.auswahl = None
         self._geaendert()
 
     def wiederherstellen(self):
         if self.p and self.p.auslassung_bei(self.zeitleiste.position):
-            self._merken()
+            self._merken(f"Auslassung bei {zeitcode(self.zeitleiste.position, self._fps())} wiederhergestellt")
             self.p.wiederherstellen(self.zeitleiste.position)
             self._geaendert()
 
@@ -1734,7 +1788,7 @@ class Hauptfenster(QMainWindow):
         titel, ok = QInputDialog.getText(self, "Lied-Marker", "Titel (z. B. „01 Strong (London Grammar)“):",
                                          text=f"{nr:02d} ")
         if ok and titel.strip():
-            self._merken()
+            self._merken(f"Lied-Marker „{titel.strip()}“ bei {zeitcode(self.zeitleiste.position, self._fps())}")
             self.p.marker.append(Marker(self.zeitleiste.position, titel.strip()))
             self.p.marker.sort(key=lambda m: m.bei)
             self._geaendert()
@@ -1742,12 +1796,12 @@ class Hauptfenster(QMainWindow):
     def _grenze(self, art):
         if not self.p:
             return
-        self._merken()
+        self._merken(("Videoanfang" if art == "anfang" else "Videoende") + f" bei {zeitcode(self.zeitleiste.position, self._fps())}")
         setattr(self.p, art, self.zeitleiste.position)
         self._geaendert()
 
     def _spur_umschalten(self, name, was):
-        self._merken()
+        self._merken(f"Spur {name}: " + ("Ton" if was == "ton" else "sichtbar") + " umgeschaltet")
         if name == "Master":
             self.p.master.stumm = not self.p.master.stumm
         else:
@@ -1787,6 +1841,7 @@ class Hauptfenster(QMainWindow):
         bb.rejected.connect(d.reject)
         f.addRow(bb)
         if d.exec() == QDialog.Accepted:
+            self._merken("Projekteinstellungen geändert")
             self.p.ton_blende, self.p.schwarz_blende = ton.value(), schw.value()
             self.p.anfang_schwarz, self.p.ende_schwarz = anf.isChecked(), end.isChecked()
             for k in self.p.kameras:
@@ -1801,10 +1856,18 @@ class Hauptfenster(QMainWindow):
         if not self.p:
             return
         d = SyncBericht(self.p, self)
-        if d.exec() == QDialog.Accepted and d.geaendert:
-            self.p.speichern()
-            self.zeitleiste.update()
-            self.proxy_erzeugen()
+        if d.exec() != QDialog.Accepted or not d.aenderungen:
+            return
+        fps = self._fps()
+        self._merken("Sync von Hand korrigiert")
+        for t, frames in d.aenderungen:
+            if not self.p.platz_frei(t, frames):
+                self.protokoll(f"Nicht geändert: {t.name} würde einen anderen Clip überlappen")
+                continue
+            alt = t.versatz_frames(self.p.fps)
+            self.p.platzieren(t, frames / fps, {**(t.sync or {}), "methode": "manuell"})
+            self.protokoll(f"Sync von Hand: {t.name} {frames - alt:+d} Bilder")
+        self._material_geaendert()
 
     def dateien_pruefen(self):
         if not self.p:
@@ -1825,6 +1888,7 @@ class Hauptfenster(QMainWindow):
             box.setInformativeText("Geänderte Dateien gleicher Länge übernehmen?")
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
         if box.exec() == QMessageBox.Yes:
+            self._merken("Extern bearbeitete Dateien übernommen")
             self.p.aenderungen_uebernehmen()
             self.p.speichern()
             self.proxy_erzeugen()
@@ -2129,28 +2193,42 @@ class DriftDialog(QDialog):
         v.addWidget(bb)
 
 
+KORB_TASTEN = {Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter,
+               Qt.Key_Tab, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown}
+
+
+class _Zahlfeld(QSpinBox):
+    """Ändert sich nicht beim Scrollen über die Tabelle – nur gezielt per Tastatur/Pfeil."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
 class SyncBericht(QDialog):
-    """Sync-Ergebnisse ansehen und Versätze bildweise korrigieren."""
+    """Sync-Ergebnisse ansehen und Versätze bildweise korrigieren. Ändert
+    nichts selbst: ``aenderungen`` = [(Teil, neuer Start in Frames)]."""
 
     def __init__(self, projekt, parent=None):
         super().__init__(parent)
         self.p = projekt
-        self.geaendert = False
+        self.aenderungen = []
         self.setWindowTitle("Sync-Bericht")
         self.resize(900, 360)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel("Versatz = Master-Bild, auf dem das erste Bild des Teils liegt. "
-                           "Güte > 3 und Streuung < ½ Bild sind gut. Korrektur bildweise möglich."))
+        v.addWidget(QLabel("Versatz = Bild der Konzertzeit, auf dem das erste Bild des Clips liegt. "
+                           "Güte > 3 und Streuung < ½ Bild sind gut. Korrektur bildweise möglich "
+                           "(Rückgängig mit Strg+Z)."))
         zeilen = [(k, t) for k in projekt.kameras for t in k.teile]
         pult = sorted(projekt.master.teile, key=lambda t: t.versatz or 0) if len(projekt.master.teile) > 1 else []
         self.tab = QTableWidget(len(pult) + len(zeilen), 7)
         self.tab.setHorizontalHeaderLabels(["Kamera", "Datei", "Versatz (Bild)", "Zeit", "Güte",
                                             "Streuung ms", "Drift ppm"])
         self.tab.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.spins = []
+        self.felder = []
+        fps = float(projekt.fps)
         for z, t in enumerate(pult):
-            werte = ["Pultton", Path(t.datei).name, "–" if t.versatz is None else f"{t.versatz * float(projekt.fps):.2f}",
-                     "–" if t.versatz is None else zeitcode(round(t.versatz * float(projekt.fps)), float(projekt.fps)),
+            werte = ["Pultton", Path(t.datei).name, "–" if t.versatz is None else f"{t.versatz * fps:.2f}",
+                     "–" if t.versatz is None else zeitcode(round(t.versatz * fps), fps),
                      UEBERGANG.get(t.messung.get("methode"), t.messung.get("methode", "")),
                      str(t.messung.get("streuung_ms", "–")), ""]
             for sp, w in enumerate(werte):
@@ -2160,13 +2238,17 @@ class SyncBericht(QDialog):
         for z, (k, t) in enumerate(zeilen, len(pult)):
             s = t.sync or {}
             self.tab.setItem(z, 0, QTableWidgetItem(k.name))
-            self.tab.setItem(z, 1, QTableWidgetItem(Path(t.datei).name))
-            spin = QSpinBox(minimum=-10_000_000, maximum=10_000_000)
-            spin.setValue(t.versatz_frames(projekt.fps) or 0)
-            self.tab.setCellWidget(z, 2, spin)
-            self.spins.append((t, spin, spin.value()))
+            self.tab.setItem(z, 1, QTableWidgetItem(t.name))
+            if t.versatz is None:
+                self.tab.setItem(z, 2, QTableWidgetItem("im Korb"))
+            else:
+                feld = _Zahlfeld(minimum=-10_000_000, maximum=10_000_000)
+                feld.setFocusPolicy(Qt.StrongFocus)
+                feld.setValue(t.versatz_frames(projekt.fps))
+                self.tab.setCellWidget(z, 2, feld)
+                self.felder.append((t, feld, feld.value()))
             self.tab.setItem(z, 3, QTableWidgetItem("–" if t.versatz is None else zeitcode(
-                t.versatz_frames(projekt.fps), float(projekt.fps))))
+                t.versatz_frames(projekt.fps), fps)))
             for sp, key, fmt in ((4, "guete", "{:.1f}"), (5, "streuung_ms", "{:.2f}"), (6, "drift_ppm", "{:+.0f}")):
                 wert = s.get(key)
                 self.tab.setItem(z, sp, QTableWidgetItem("–" if wert is None else fmt.format(wert)))
@@ -2174,16 +2256,14 @@ class SyncBericht(QDialog):
                 self.tab.item(z, 4).setText("manuell")
         v.addWidget(self.tab)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Korrekturen übernehmen")
+        bb.button(QDialogButtonBox.Cancel).setText("Schließen")
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
 
     def _ok(self):
-        for t, spin, alt in self.spins:
-            if spin.value() != alt:
-                t.versatz = spin.value() / float(self.p.fps)
-                t.sync = {**(t.sync or {}), "methode": "manuell"}
-                self.geaendert = True
+        self.aenderungen = [(t, feld.value()) for t, feld, alt in self.felder if feld.value() != alt]
         self.accept()
 
 

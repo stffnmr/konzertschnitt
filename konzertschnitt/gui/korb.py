@@ -27,6 +27,22 @@ class _Baum(QTreeWidget):
         self.setDragEnabled(True)
         self.setSelectionMode(QTreeWidget.ExtendedSelection)
 
+    def keyPressEvent(self, e):
+        """Im Korb: Entf verwirft die gewählten Vorschläge, Enter springt zum Clip."""
+        f = self.korb.f
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            if any(id(t) in f.vorschlaege for t in self.korb.gewaehlte_teile()):
+                f.vorschlag_verwerfen()
+            else:
+                f.statusBar().showMessage("Entf im Korb verwirft gewählte Vorschläge – es ist keiner gewählt", 3000)
+            return
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            item = self.currentItem()
+            if item and item.data(0, Qt.UserRole) is not None:
+                self.korb.teilGewaehlt.emit(item.data(0, Qt.UserRole))
+            return
+        super().keyPressEvent(e)
+
     def startDrag(self, aktionen):
         item = self.currentItem()
         teil = item and item.data(0, Qt.UserRole)

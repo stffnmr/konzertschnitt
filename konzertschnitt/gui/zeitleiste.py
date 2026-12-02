@@ -710,6 +710,18 @@ class Zeitleiste(QWidget):
             return
         self.setCursor(Qt.ArrowCursor)
 
+    def abbrechen(self):
+        """Esc: laufendes Ziehen abbrechen. True, wenn es etwas abzubrechen gab."""
+        if self._ziehen and self._ziehen[0] in ("clipzug", "clip", "auswahl"):
+            if self._ziehen[0] == "auswahl":
+                self.auswahl = None
+            self._ziehen = None
+            self._ablage = None
+            self._cursor(None)
+            self.update()
+            return True
+        return False
+
     def _clip_bei(self, art, i, frame):
         teile = self.p.master.teile if art == "master" else self.p.kameras[i].teile
         for t in teile:
@@ -790,8 +802,8 @@ class Zeitleiste(QWidget):
             self.auswahl = (frame, frame)
         elif self.trimmen and art != "lineal" and (
                 s := self._schnitt_bei(x, GRIFF_B / 2 if art == "griff" else FANG)) is not None:
-            self.vorAenderung.emit()
-            self._ziehen = ("schnitt", s, x - self._x(self.p.schnitt[s].ab))
+            self._ziehen = ("schnitt", s, x - self._x(self.p.schnitt[s].ab))   # Rückgängig-Punkt erst bei Bewegung
+            self._schnitt_gemerkt = False
             self.aktiver_schnitt = s
             self.schnittGewaehlt.emit(s)
         elif art in ("kamera", "wiedergabe"):
@@ -820,6 +832,8 @@ class Zeitleiste(QWidget):
             return
         if self._ziehen[0] == "clipzug":
             _, teil, x0, (links, rechts), _, v0 = self._ziehen
+            if abs(x - x0) < 4 and self._ziehen[4] == v0:      # Totzone: Zittern beim Anklicken verschiebt nichts
+                return
             v = v0 + int(round((x - x0) / self.ppf))
             if links is not None:
                 v = max(v, links)           # nie über den Nachbarn
@@ -851,6 +865,9 @@ class Zeitleiste(QWidget):
         if self._ziehen[0] == "schnitt":
             _, idx, versatz = self._ziehen
             alt = self.p.schnitt[idx].ab
+            if self._frame(x - versatz) != alt and not self._schnitt_gemerkt:
+                self.vorAenderung.emit()
+                self._schnitt_gemerkt = True
             self.p.schnitt_verschieben(idx, self._frame(x - versatz))
             if self.p.schnitt[idx].ab != alt:
                 self.geaendert.emit()

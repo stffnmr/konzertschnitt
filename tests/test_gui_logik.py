@@ -48,6 +48,8 @@ def keine_dialoge(monkeypatch):
     monkeypatch.setattr(hauptfenster.QMessageBox, "critical", staticmethod(fehler))
     monkeypatch.setattr(hauptfenster.QMessageBox, "warning", staticmethod(fehler))
     monkeypatch.setattr(hauptfenster.QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(hauptfenster.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: hauptfenster.QMessageBox.Yes))
 
 
 @pytest.fixture
@@ -183,13 +185,13 @@ def test_schnitte_bearbeiten(fenster):
     f._schritt(1, 1)                                  # → verschiebt den Schnitt
     f._schritt(5, 5)
     assert f.p.schnitt[1].ab == 1006 and f.programm.pos == 1006
-    f.rueckgaengig()
-    assert f.p.schnitt[1].ab == 1001
+    f.rueckgaengig()                                  # Pfeilschritte am selben Schnitt = ein Schritt
+    assert f.p.schnitt[1].ab == 1000
     f.player_umschalten()                             # Schnitt ansehen
-    assert f._halt_bei == 1001 + 50 and f.programm.pos == 1001 - 50 and f.programm.spielt
+    assert f._halt_bei == 1000 + 50 and f.programm.pos == 1000 - 50 and f.programm.spielt
     f.programm.pos = 1060
     f._tick()                                         # über das Ende → anhalten, zurück auf den Schnitt
-    assert not f.programm.spielt and f.zeitleiste.position == 1001
+    assert not f.programm.spielt and f.zeitleiste.position == 1000
     f.trimmen_setzen(False)
     assert f.zeitleiste.aktiver_schnitt is None and not f.zeitleiste.trimmen
 
@@ -358,6 +360,7 @@ def test_ausrichten_sperre_ziehen_grenzen(sichtbar):
     z = f.zeitleiste
     h1, h2 = f.p.kamera("Hand").teile
     v1, v2 = round(h1.versatz * 25), round(h2.versatz * 25)
+    z.zentrieren(v1 + 100, 2.0)                        # 2 Pixel je Bild (Totzone ist 4 Pixel)
     y = zl.SPUREN_Y + zl.SPUR / 2                      # Spur 1 = Hand
     x = z._x(v1 + 100)
     _maus(z, "druck", x, y)                            # ohne Modus: nichts verschiebt sich
@@ -521,3 +524,37 @@ def test_import_laeuft_neben_dem_schneiden(fenster, material):
     assert f.p.schnitt_bei(1234) is not None
     assert [k.name for k in f.p.kameras][-1] == "Neu" and f.p.kamera("Neu").teile[0].versatz is None
     assert "Import: 1 neue Datei" in f.korb.protokoll.toPlainText()
+
+
+def test_review_sicherheit(sichtbar, monkeypatch):
+    """Entf löscht nur den Schnitt am Kopf; Rückgängig nennt die Änderung;
+    Clip-Ziehen hat eine Totzone; Entf im Korb trifft nicht die Zeitleiste."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from konzertschnitt.gui import hauptfenster, zeitleiste as zl
+    f = sichtbar
+    f.springen(1200)                                 # mitten in einem Abschnitt, kein Schnitt hier
+    f.schnitt_entfernen()
+    assert f.p.schnitt_bei(1000) is not None         # Abschnittsbeginn bleibt
+    f.springen(1000)
+    f.schnitt_entfernen()
+    assert f.p.schnitt_bei(1000) is None
+    f.rueckgaengig()
+    assert f.p.schnitt_bei(1000) is not None
+    assert "Rückgängig: Schnitt bei 0:00:40:00 entfernt" in f.korb.protokoll.toPlainText()
+    # Totzone
+    f.ausrichten_setzen(True)
+    f._sperre("Hand")
+    z = f.zeitleiste
+    h1 = f.p.kamera("Hand").teile[0]
+    v = h1.versatz
+    y = zl.SPUREN_Y + zl.SPUR / 2
+    _maus(z, "druck", z._x(800), y)
+    _maus(z, "zug", z._x(800) + 2, y)
+    _maus(z, "los", z._x(800) + 2, y)
+    assert h1.versatz == v
+    # Entf im Korb: ShortcutOverride wird vom Korb beansprucht
+    monkeypatch.setattr(hauptfenster.QApplication, "activeWindow", staticmethod(lambda: f))
+    monkeypatch.setattr(hauptfenster.QApplication, "focusWidget", staticmethod(lambda: f.korb.baum))
+    ev = QKeyEvent(QEvent.ShortcutOverride, Qt.Key_Delete, Qt.NoModifier)
+    assert f.eventFilter(f.korb.baum, ev) and ev.isAccepted()
