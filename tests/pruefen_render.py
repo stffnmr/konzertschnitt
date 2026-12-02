@@ -21,7 +21,7 @@ def erwartung(p):
     for von, bis in p.behaltene_bereiche():
         for m in range(von, bis):
             kam = p.kamera_bei(m)
-            t = p.teil_bei(kam, m)
+            t = p.teil_bei(kam, m)           # leere Wiedergabespur → None → schwarz
             aus.append((kam, m - t.versatz_frames(p.fps)) if t else ("schwarz", None))
     return aus
 

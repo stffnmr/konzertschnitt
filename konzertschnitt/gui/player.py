@@ -7,6 +7,10 @@ kostet keine zusätzliche Dekodierung und kann nicht asynchron werden.
 Für die Schnittvorschau wird statt der Datei eine mpv-Schnittliste (EDL)
 der behaltenen Bereiche geladen: mpv spielt das fertige Video dann lückenlos,
 und die Abspielzeit ist die Zeit im fertigen Video.
+
+Das Hauptfenster benutzt zwei Player auf derselben Datei: Programm (mit Ton)
+und Quelle (stumm, folgt dem Programm). Ein Klick auf eine Mosaik-Kachel
+meldet ``kachelGeklickt``.
 """
 
 import locale
@@ -20,9 +24,11 @@ from .. import proxy
 
 class Player(QWidget):
     fehler = Signal(str)
+    kachelGeklickt = Signal(int)     # Klick auf eine Kachel im Mosaik
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, ton=True):
         super().__init__(parent)
+        self.ton = ton
         self.setAttribute(Qt.WA_DontCreateNativeAncestors)
         self.setAttribute(Qt.WA_NativeWindow)
         self.setMinimumSize(320, 180)
@@ -35,6 +41,7 @@ class Player(QWidget):
         self.hinweis = ""
         self.sauber = False       # Schnittvorschau: keine Beschriftung
         self.dunkel = 0.0         # 0 = Bild, 1 = schwarz (Schwarzblenden, Lücken)
+        self.titel = ""
 
     def _mpv(self):
         if self.mpv is None:
@@ -43,8 +50,28 @@ class Player(QWidget):
             self.mpv = mpv.MPV(wid=str(int(self.winId())), keep_open="always", osc=False,
                                input_default_bindings=False, input_vo_keyboard=False,
                                hr_seek="yes", hwdec="auto-safe", pause=True,
-                               osd_level=0, idle=True, vo="gpu,x11")
+                               osd_level=0, idle=True, vo="gpu,x11",
+                               **({} if self.ton else {"aid": "no"}))
+            self.mpv.register_key_binding("MBTN_LEFT", self._maus_klick)
         return self.mpv
+
+    def _maus_klick(self, zustand, *_):
+        """Läuft im mpv-Thread; das Signal wird in den GUI-Thread gereicht."""
+        if not zustand.startswith(("d", "p")) or self.programm or not self.namen:
+            return
+        try:
+            x, y = self.mpv.mouse_pos["x"], self.mpv.mouse_pos["y"]
+            dim = self.mpv.osd_dimensions
+            breite, hoehe = self.mpv.width or 16, self.mpv.height or 9
+        except Exception:                           # noqa: BLE001
+            return
+        w, h = dim["w"], dim["h"]
+        skala = min(w / breite, h / hoehe)
+        vb, vh = breite * skala, hoehe * skala
+        n = proxy.raster(len(self.namen))
+        sx, sy = int((x - (w - vb) / 2) / vb * n), int((y - (h - vh) / 2) / vh * n)
+        if 0 <= sx < n and 0 <= sy < n and sy * n + sx < len(self.namen):
+            self.kachelGeklickt.emit(sy * n + sx)
 
     def laden(self, pfad, fps, namen, bereiche=None, start=0):
         """Proxy laden; mit ``bereiche`` (Liste (von, bis) in Frames) nur diese
@@ -99,6 +126,10 @@ class Player(QWidget):
         if self.geladen:
             self.mpv.pause = not self.mpv.pause
 
+    def abspielen(self, an):
+        if self.geladen:
+            self.mpv.pause = not an
+
     @property
     def spielt(self):
         return self.geladen and not self.mpv.pause
@@ -109,21 +140,25 @@ class Player(QWidget):
 
     # ---------- Ansicht ----------
 
-    def ansicht(self, aktiv, programm=None, hinweis="", sauber=False, dunkel=0.0):
+    def ansicht(self, aktiv, programm=None, hinweis="", sauber=False, dunkel=0.0, titel=""):
         """Aktive Kamera hervorheben bzw. (Programmansicht) bildfüllend zeigen.
-        sauber: ohne Beschriftung (Schnittvorschau); dunkel: Schwarzanteil 0…1."""
+        aktiv None/-1 in der Programmansicht = schwarz (leere Wiedergabespur).
+        sauber: ohne Beschriftung (Schnittvorschau); dunkel: Schwarzanteil 0…1;
+        titel: Beschriftung oben links."""
         if programm is not None:
             self.programm = programm
+        if self.programm and (aktiv is None or aktiv < 0):
+            aktiv, dunkel = -1, 1.0
         dunkel = round(min(1.0, max(0.0, dunkel)), 2)
-        zustand = (aktiv, self.programm, hinweis, sauber, dunkel)
+        zustand = (aktiv, self.programm, hinweis, sauber, dunkel, titel)
         aenderung = zustand != getattr(self, "_letzte", None)
-        self.aktiv, self.hinweis, self.sauber, self.dunkel = aktiv, hinweis, sauber, dunkel
+        self.aktiv, self.hinweis, self.sauber, self.dunkel, self.titel = aktiv, hinweis, sauber, dunkel, titel
         if not self.geladen or not aenderung:
             return
         self._letzte = zustand
         n = proxy.raster(len(self.namen))
-        if self.programm and aktiv is not None and aktiv >= 0:
-            x, y = proxy.kachel_position(aktiv, len(self.namen))
+        if self.programm:
+            x, y = proxy.kachel_position(max(0, aktiv), len(self.namen))
             self.mpv.video_zoom = math.log2(n)
             self.mpv.video_pan_x = 0.5 - (x + 0.5) / n
             self.mpv.video_pan_y = 0.5 - (y + 0.5) / n
@@ -160,8 +195,8 @@ class Player(QWidget):
                     ereignisse.append(_flaeche(*r))
             if self.dunkel > 0:
                 ereignisse.append(_flaeche(x0, y0, x0 + vb, y0 + vh, deckung=self.dunkel))
-            if 0 <= self.aktiv < len(self.namen) and not self.sauber:
-                ereignisse.append(_text(x0 + 12, y0 + 10, f"{self.aktiv + 1}  {self.namen[self.aktiv]}", 28))
+            if self.titel and not self.sauber:
+                ereignisse.append(_text(x0 + 12, y0 + 10, self.titel, 26))
         else:
             kb, kh = vb / n, vh / n
             for i, name in enumerate(self.namen):

@@ -31,6 +31,9 @@ class FakePlayer:
     def abspielen_umschalten(self):
         self.spielt = not self.spielt
 
+    def abspielen(self, an):
+        self.spielt = an
+
     def schliessen(self):
         pass
 
@@ -42,8 +45,9 @@ def fenster(synchron, monkeypatch):
     from konzertschnitt.gui import hauptfenster
     monkeypatch.setattr(proxy, "aktuell", lambda p: True)
     f = hauptfenster.Hauptfenster()
-    f.player.deleteLater()
-    f.player = FakePlayer()
+    for alt in (f.programm, f.quelle):
+        alt.deleteLater()
+    f.programm, f.quelle = FakePlayer(), FakePlayer()
     f.oeffnen(synchron)
     from konzertschnitt.projekt import Abschnitt
     f.p.schnitt = [Abschnitt(0, "Seite"), Abschnitt(1000, "Hand")]
@@ -53,50 +57,222 @@ def fenster(synchron, monkeypatch):
     f._speichern_timer.stop()
     yield f
     f._speichern_timer.stop()
+    app.removeEventFilter(f)
     app.processEvents()
 
 
 def test_vorschau_zeitbasis(fenster):
     f = fenster
     f.springen(2000)
-    f.modus_setzen("vorschau")
-    assert f.player.bereiche == f.p.behaltene_bereiche()
-    assert f.player.pos == 1700                       # 2000 − 300 ausgelassen
+    f.vorschau_setzen(True)
+    assert f.programm.bereiche == f.quelle.bereiche == f.p.behaltene_bereiche()
+    assert f.programm.pos == f.quelle.pos == 1700     # 2000 − 300 ausgelassen
     f.springen(1600)                                  # ausgelassen → an die Fuge
-    assert f.zeitleiste.position == 1800 and f.player.pos == 1500
+    assert f.zeitleiste.position == 1800 and f.programm.pos == 1500
     f._schritt(-1)                                    # über die Fuge zurück
     assert f.zeitleiste.position == 1499
 
 
 def test_vorschau_live_umschnitt(fenster):
     f = fenster
-    f.modus_setzen("vorschau")
-    f.player.spielt = True
-    f.player.pos = 1700                               # Ausgabe 1700 = Master 2000
+    f.vorschau_setzen(True)
+    f.programm.spielt = True
+    f.programm.pos = 1700                             # Ausgabe 1700 = Master 2000
     f.kamera_ab_hier("Stativ")
     assert f.p.kamera_bei(2000) == "Stativ" and f.p.kamera_bei(1999) == "Hand"
 
 
 def test_vorschau_neue_auslassung_laedt_neu(fenster):
     f = fenster
-    f.modus_setzen("vorschau")
+    f.vorschau_setzen(True)
     f.zeitleiste.auswahl = (100, 200)
     f.auslassen(False)
-    assert f.player.bereiche == f.p.behaltene_bereiche() and f.player.bereiche[0] == (0, 100)
+    assert f.programm.bereiche == f.p.behaltene_bereiche() and f.programm.bereiche[0] == (0, 100)
 
 
 def test_vorschau_schwarzblende(fenster):
     f = fenster
-    f.modus_setzen("vorschau")
+    f.vorschau_setzen(True)
     f.springen(2490)                                  # 10 Bilder vor der Halbzeit-Fuge
-    _, k = f.player.ansichten[-1]
+    _, k = f.programm.ansichten[-1]
     assert k["sauber"] and k["dunkel"] == pytest.approx(1 - 10 / 25)
 
 
-def test_zurueck_zum_mosaik(fenster):
+def test_zurueck_aus_der_vorschau(fenster):
     f = fenster
-    f.modus_setzen("vorschau")
+    f.vorschau_setzen(True)
     f.springen(2000)
-    f.modus_setzen("mosaik")
-    assert f.player.bereiche is None and f.player.pos == 2000
+    f.vorschau_setzen(False)
+    assert f.programm.bereiche is None and f.programm.pos == 2000
     assert not f.zeitleiste.achse.vorschau
+
+
+def test_multicam_gleiche_kamera_schneidet_nicht(fenster):
+    f = fenster
+    f.springen(1200)
+    f.kamera_ab_hier("Hand")                          # liegt schon oben
+    assert [a.ab for a in f.p.schnitt] == [0, 1000] and not f.rueck
+    f._kachel(2)                                      # Klick auf Kachel 3 = Stativ
+    assert [(a.ab, a.kamera) for a in f.p.schnitt] == [(0, "Seite"), (1000, "Hand"), (1200, "Stativ")]
+    f.springen(1300)
+    f.kamera_ab_hier(None)                            # Taste 0: ab hier schwarz
+    assert f.p.kamera_bei(1300) is None
+    a, k = f.programm.ansichten[-1]
+    assert a[0] == -1 and "leer" in k["titel"]
+
+
+def test_wiedergabespur_nach_hause(fenster):
+    f = fenster
+    f._kamera_fuer_abschnitt(1100, "Stativ")          # Doppelklick/Ziehen auf Stativ-Clip
+    assert f.p.kamera_bei(1100) == "Stativ" and f.p.kamera_bei(500) == "Seite"
+    f.zeitleiste.nachHause.emit(1100)                 # aus der Wiedergabespur ziehen
+    assert f.p.kamera_bei(1100) is None
+    f.rueckgaengig()
+    assert f.p.kamera_bei(1100) == "Stativ"
+
+
+def test_schnittmodus_und_schnittmarke(fenster):
+    f = fenster
+    f.springen(400)
+    f.schneidemodus_setzen(True)
+    f.schnitt_setzen()                                # Klick im Schnittmodus → am Abspielkopf
+    assert f.p.schnitt_bei(400) == 1
+    assert f.p.kamera_bei(399) == f.p.kamera_bei(400) == "Seite"
+    f.schneidemodus_setzen(True, marke=True)          # Alt dazu
+    assert f.schnittmarke == 400
+    f._marke_bewegen(620)
+    assert f.programm.pos == 620 and f.zeitleiste.position == 400
+    f.zeitleiste.schnittmarkeBewegt.emit(621)          # Mausrad/Maus: bildweise
+    f.schnitt_setzen()
+    assert f.p.schnitt_bei(621) is not None
+    f.schneidemodus_setzen(True, marke=False)         # Alt los → Monitore zurück zum Abspielkopf
+    assert f.schnittmarke is None and f.programm.pos == 400
+    f.schneidemodus_setzen(False)
+    assert not f.zeitleiste.schneidemodus
+
+
+def test_schnitte_bearbeiten(fenster):
+    f = fenster
+    f.springen(980)
+    f.trimmen_setzen(True)
+    assert f.zeitleiste.aktiver_schnitt == 1 and f.zeitleiste.position == 1000
+    assert f.zeitleiste.ppf >= 16
+    assert f.programm.pos == 1000 and f.quelle.pos == 999          # Ein / Aus
+    a, k = f.quelle.ansichten[-1]
+    assert k["titel"] == "Aus · Seite" and f.programm.ansichten[-1][1]["titel"] == "Ein · Hand"
+    f._schritt(1, 1)                                  # → verschiebt den Schnitt
+    f._schritt(5, 5)
+    assert f.p.schnitt[1].ab == 1006 and f.programm.pos == 1006
+    f.rueckgaengig()
+    assert f.p.schnitt[1].ab == 1001
+    f.player_umschalten()                             # Schnitt ansehen
+    assert f._halt_bei == 1001 + 50 and f.programm.pos == 1001 - 50 and f.programm.spielt
+    f.programm.pos = 1060
+    f._tick()                                         # über das Ende → anhalten, zurück auf den Schnitt
+    assert not f.programm.spielt and f.zeitleiste.position == 1001
+    f.trimmen_setzen(False)
+    assert f.zeitleiste.aktiver_schnitt is None and not f.zeitleiste.trimmen
+
+
+def _maus(widget, art, x, y, knopf=None, mods=None):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    typ = {"druck": QEvent.MouseButtonPress, "zug": QEvent.MouseMove, "los": QEvent.MouseButtonRelease,
+           "doppel": QEvent.MouseButtonDblClick}[art]
+    knopf = Qt.LeftButton if knopf is None else knopf
+    gedrueckt = Qt.NoButton if art == "los" else knopf
+    pos = QPointF(x, y)
+    ev = QMouseEvent(typ, pos, widget.mapToGlobal(pos), Qt.NoButton if art == "zug" else knopf,
+                     gedrueckt, mods or Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(widget, ev)
+
+
+@pytest.fixture
+def sichtbar(fenster, monkeypatch):
+    from PySide6.QtCore import Qt
+    from konzertschnitt.gui import hauptfenster
+    # offscreen merkt sich Modifier aus früheren Tests – echte Tastatur ist hier „los“
+    monkeypatch.setattr(hauptfenster.QApplication, "queryKeyboardModifiers", staticmethod(lambda: Qt.NoModifier))
+    fenster.resize(1400, 900)
+    fenster.show()
+    QtWidgets.QApplication.processEvents()
+    fenster.zeitleiste.alles_zeigen()
+    return fenster
+
+
+def test_maus_clip_hoch_und_nach_hause(sichtbar):
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    f.p.schneiden(1200)
+    x = z._x(1100)
+    y_stativ = zl.SPUREN_Y + 2 * zl.SPUR + zl.SPUR / 2
+    y_wieder = zl.WIEDER_Y + zl.WIEDER / 2
+    _maus(z, "druck", x, y_stativ)
+    _maus(z, "zug", x + 1, y_stativ - 20)
+    _maus(z, "zug", x + 1, y_wieder)
+    _maus(z, "los", x + 1, y_wieder)
+    assert f.p.kamera_bei(1100) == "Stativ" and f.p.kamera_bei(1200) == "Hand" and z.gewaehlt == 2
+    _maus(z, "druck", x, y_wieder)                   # wieder herausziehen → nach Hause
+    _maus(z, "zug", x, y_wieder + 30)
+    _maus(z, "los", x, y_stativ)
+    assert f.p.kamera_bei(1100) is None
+    _maus(z, "doppel", x, zl.SPUREN_Y + zl.SPUR / 2)  # Doppelklick auf Hand-Clip
+    assert f.p.kamera_bei(1100) == "Hand"
+    _maus(z, "doppel", x, y_wieder)
+    assert f.p.kamera_bei(1100) is None
+
+
+def test_maus_waagrecht_ist_abspielkopf(sichtbar):
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    y = zl.SPUREN_Y + zl.SPUR / 2
+    _maus(z, "druck", z._x(500), y)
+    _maus(z, "zug", z._x(800), y + 2)
+    _maus(z, "los", z._x(800), y + 2)
+    assert abs(z.position - 800) <= 2 and [a.kamera for a in f.p.schnitt] == ["Seite", "Hand"]
+
+
+def test_tasten_strg_alt(sichtbar, monkeypatch):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from konzertschnitt.gui import hauptfenster, zeitleiste as zl
+    f = sichtbar
+    monkeypatch.setattr(hauptfenster.QApplication, "activeWindow", staticmethod(lambda: f))
+
+    def taste(art, key, mods):
+        QtWidgets.QApplication.sendEvent(f, QKeyEvent(QEvent.KeyPress if art == "d" else QEvent.KeyRelease,
+                                                      key, mods))
+    f.springen(400)
+    taste("d", Qt.Key_Control, Qt.ControlModifier)
+    assert f.schneidemodus and f.zeitleiste.cursor().shape() == Qt.BitmapCursor
+    _maus(f.zeitleiste, "druck", f.zeitleiste._x(2000), zl.SPUREN_Y + 5, mods=Qt.ControlModifier)
+    assert f.p.schnitt_bei(400) is not None           # Klick irgendwo → Schnitt am Abspielkopf
+    taste("d", Qt.Key_Alt, Qt.ControlModifier | Qt.AltModifier)
+    assert f.schnittmarke == 400
+    _maus(f.zeitleiste, "zug", f.zeitleiste._x(700), zl.SPUREN_Y + 5, knopf=Qt.NoButton)
+    marke = f.schnittmarke
+    assert abs(marke - 700) <= 2 and f.programm.pos == marke and f.zeitleiste.position == 400
+    _maus(f.zeitleiste, "druck", f.zeitleiste._x(700), zl.SPUREN_Y + 5, mods=Qt.ControlModifier | Qt.AltModifier)
+    assert f.p.schnitt_bei(marke) is not None
+    taste("u", Qt.Key_Alt, Qt.ControlModifier)
+    assert f.schnittmarke is None and f.programm.pos == 400
+    taste("u", Qt.Key_Control, Qt.NoModifier)
+    assert not f.schneidemodus and f.zeitleiste.cursor().shape() == Qt.ArrowCursor
+
+
+def test_anfasser_ziehen(sichtbar):
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    f.springen(990)
+    f.trimmen_setzen(True)
+    z = f.zeitleiste
+    x = z._x(1000)
+    y = zl.LINEAL + zl.GRIFF / 2
+    _maus(z, "druck", x + 3, y)                       # Anfasser ist breit genug zum Treffen
+    _maus(z, "zug", x + 3 + 3 * z.ppf, y)            # drei Bilder nach rechts
+    _maus(z, "los", x + 3 + 3 * z.ppf, y)
+    assert f.p.schnitt[1].ab == 1003 and f.programm.pos == 1003 and f.quelle.pos == 1002
+    f.rueckgaengig()                                  # ein Ziehen = ein Rückgängig-Schritt
+    assert f.p.schnitt[1].ab == 1000

@@ -19,8 +19,11 @@ def _schnitt(p):
     p.kamera_setzen(0, "Seite")
     p.schneiden(250, "Stativ")
     p.schneiden(500, "Hand")          # Hand H1 mitten in einer GOP
+    p.schneiden(700)                  # Schnitt ohne Kamerawechsel
     p.schneiden(1000, "Seite")
     p.schneiden(2000, "Hand")         # Hand H2
+    p.schneiden(2200, None)           # leere Wiedergabespur → schwarz
+    p.schneiden(2300, "Hand")
     p.schneiden(3000, "Stativ")       # Stativ endet bei 3500 → Lücke
     p.auslassen(1500, 1800)           # Lied raus, Ton-Überblendung
     p.auslassen(2500, 2600, schwarz=True)   # „Halbzeit“

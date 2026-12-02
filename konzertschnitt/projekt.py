@@ -4,10 +4,14 @@ Grundprinzip: Es gibt genau eine Zeitachse, die **Master-Zeit** (Zeit der
 Mischpult-Aufnahme), gezählt in Projekt-Frames. Jeder Kamerateil hat einen
 festen Versatz zum Master. Geschnitten wird nur über
 
-* Schnittpunkte mit der jeweils oben liegenden Kamera (``schnitt``) und
+* Schnitte durch alle Spuren (``schnitt``): Jeder Abschnitt zwischen zwei
+  Schnitten hat höchstens eine Kamera in der **Wiedergabespur**. Nur sie kommt
+  ins Video; ein Abschnitt ohne Kamera (``None``) bleibt schwarz. Alle anderen
+  Kameras liegen in ihrer eigenen Spur („zu Hause“).
 * ausgelassene Bereiche (``auslassungen``), an denen der Ton überblendet wird.
 
-Clips können dadurch gar nicht aus der Synchronisation geraten.
+Clips können dadurch gar nicht aus der Synchronisation geraten. Schnitte
+bleiben auch ohne Kamerawechsel stehen (Vorauswahl beim Sichten).
 """
 
 import bisect
@@ -18,7 +22,8 @@ from pathlib import Path
 
 from . import medien
 
-FORMAT_VERSION = 1
+GLEICH = object()                # schneiden(): Kamera nicht ändern
+FORMAT_VERSION = 2              # 2: Abschnitte dürfen leer sein (kamera None)
 
 
 @dataclass
@@ -63,7 +68,7 @@ class Master:
 @dataclass
 class Abschnitt:
     ab: int                          # Master-Frame
-    kamera: str
+    kamera: str | None               # Kamera in der Wiedergabespur; None = leer (schwarz)
 
 
 @dataclass
@@ -140,7 +145,7 @@ class Projekt:
                 master=Master(datei=_relativ(master_datei, basis), dauer=m.dauer,
                               abtastrate=m.abtastrate, dateigroesse=m.dateigroesse),
                 kameras=liste)
-        p.schnitt = [Abschnitt(0, liste[0].name)]
+        p.schnitt = [Abschnitt(0, None)]          # Wiedergabespur anfangs leer
         p.pfad = basis / "projekt.json"
         return p
 
@@ -200,7 +205,10 @@ class Projekt:
         raise KeyError(name)
 
     def teil_bei(self, kamera_name, frame):
-        """Kamerateil, der den Master-Frame abdeckt (oder None)."""
+        """Kamerateil, der den Master-Frame abdeckt (oder None, auch für die
+        leere Wiedergabespur)."""
+        if kamera_name is None:
+            return None
         for t in self.kamera(kamera_name).teile:
             b = t.master_bereich(self.fps)
             if b and b[0] <= frame < b[1]:
@@ -286,23 +294,38 @@ class Projekt:
     def kamera_bei(self, frame):
         return self.schnitt[self.abschnitt_index(frame)].kamera
 
-    def schneiden(self, frame, kamera=None):
-        """Schnitt bei ``frame`` einfügen (durch alle Spuren). Gibt den Index
-        des neuen (rechten) Abschnitts zurück."""
+    def schnitt_bei(self, frame):
+        """Index des Schnitts genau bei ``frame`` (oder None)."""
         i = self.abschnitt_index(frame)
-        if self.schnitt[i].ab == frame:
-            if kamera:
-                self.schnitt[i].kamera = kamera
-                self._zusammenfassen()
-            return self.abschnitt_index(frame)
-        self.schnitt.insert(i + 1, Abschnitt(frame, kamera or self.schnitt[i].kamera))
-        self._zusammenfassen()
+        return i if i > 0 and self.schnitt[i].ab == frame else None
+
+    def schneiden(self, frame, kamera=GLEICH):
+        """Schnitt bei ``frame`` einfügen (durch alle Spuren). Ohne ``kamera``
+        behalten beide Hälften die bisherige Kamera. Gibt den Index des
+        rechten Abschnitts zurück."""
+        frame = int(frame)
+        i = self.abschnitt_index(frame)
+        if self.schnitt[i].ab != frame:
+            self.schnitt.insert(i + 1, Abschnitt(frame, self.schnitt[i].kamera))
+            i += 1
+        if kamera is not GLEICH:
+            self.schnitt[i].kamera = kamera
+        self._ordnen()
         return self.abschnitt_index(frame)
 
+    def umschalten(self, frame, kamera):
+        """Multicam: ab ``frame`` liegt ``kamera`` in der Wiedergabespur.
+        Schneidet nur, wenn sich die Kamera wirklich ändert."""
+        if self.kamera_bei(frame) == kamera:
+            return False
+        self.schneiden(frame, kamera)
+        return True
+
     def kamera_setzen(self, frame, kamera):
-        """Kamera für den Abschnitt unter ``frame`` setzen."""
+        """Kamera (oder None = zurück nach Hause) für den Abschnitt unter
+        ``frame`` in die Wiedergabespur legen. Eine Kamera, die dort schon lag,
+        geht dadurch automatisch zurück in ihre Spur."""
         self.schnitt[self.abschnitt_index(frame)].kamera = kamera
-        self._zusammenfassen()
 
     def schnitt_verschieben(self, i, neu):
         """Schnittpunkt i (>0) verschieben = linken Clip verlängern, rechten
@@ -314,17 +337,13 @@ class Projekt:
         self.schnitt[i].ab = max(links, min(rechts, int(neu)))
 
     def schnitt_loeschen(self, i):
+        """Schnitt i entfernen; der linke Abschnitt reicht dann weiter."""
         if 0 < i < len(self.schnitt):
             del self.schnitt[i]
-            self._zusammenfassen()
 
-    def _zusammenfassen(self):
-        neu = [self.schnitt[0]]
-        neu[0].ab = 0
-        for a in self.schnitt[1:]:
-            if a.kamera != neu[-1].kamera:
-                neu.append(a)
-        self.schnitt = neu
+    def _ordnen(self):
+        self.schnitt.sort(key=lambda a: a.ab)
+        self.schnitt[0].ab = 0
 
     def auslassen(self, von, bis, schwarz=False):
         von, bis = sorted((int(von), int(bis)))

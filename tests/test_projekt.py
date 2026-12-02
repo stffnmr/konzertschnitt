@@ -21,8 +21,41 @@ def test_schneiden_und_kamera(p):
     p.schneiden(200, "A")
     assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, "A"), (100, "B"), (200, "A")]
     assert p.kamera_bei(150) == "B"
-    p.kamera_setzen(150, "A")          # gleiche Kamera wie Nachbarn → Schnitte verschwinden
-    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, "A")]
+    p.kamera_setzen(150, "A")          # Schnitte bleiben stehen, auch ohne Kamerawechsel
+    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, "A"), (100, "A"), (200, "A")]
+    p.schneiden(300)                   # Schnitt ohne Kamera: beide Hälften behalten A
+    assert [(a.ab, a.kamera) for a in p.schnitt][-1] == (300, "A")
+    assert p.schnitt_bei(300) == 3 and p.schnitt_bei(301) is None and p.schnitt_bei(0) is None
+
+
+def test_wiedergabespur_leer_und_nach_hause(p):
+    p.schnitt[0].kamera = None
+    assert p.kamera_bei(50) is None and p.teil_bei(None, 50) is None
+    p.schneiden(100)
+    p.schneiden(200)
+    p.kamera_setzen(150, "B")          # Clip in die Wiedergabespur
+    assert [a.kamera for a in p.schnitt] == [None, "B", None]
+    p.kamera_setzen(150, "A")          # B geht nach Hause, A kommt hoch
+    assert [a.kamera for a in p.schnitt] == [None, "A", None]
+    p.kamera_setzen(150, None)         # A nach Hause → schwarz
+    assert [a.kamera for a in p.schnitt] == [None, None, None]
+    assert p.luecken() == []           # Leere Wiedergabe ist keine Lücke, sondern gewollt schwarz
+
+
+def test_multicam_umschalten(p):
+    p.schnitt[0].kamera = None
+    assert p.umschalten(100, "A")
+    assert not p.umschalten(150, "A")  # gleiche Kamera nochmal → kein Schnitt
+    assert p.umschalten(200, "B")
+    assert p.umschalten(200, "A")      # genau am Schnitt: nur die Kamera tauschen
+    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, None), (100, "A"), (200, "A")]
+
+
+def test_schnitt_loeschen_links_reicht_weiter(p):
+    p.schneiden(100, "B")
+    p.schneiden(200, None)
+    p.schnitt_loeschen(2)
+    assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, "A"), (100, "B")]
 
 
 def test_schnitt_verschieben_begrenzt(p):

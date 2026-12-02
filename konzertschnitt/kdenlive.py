@@ -296,6 +296,8 @@ def zeitleiste(projekt, doc, rohspuren=False):
                     c[5].append({"art": "fadeout", "von": c[4] - kurz + 1, "bis": c[4], "a": 1, "b": 0})
         # ---- Bild: je Abschnitt die oben liegende Kamera
         for s_von, s_bis, kam in p.stuecke(von, bis):
+            if kam is None:           # leere Wiedergabespur → schwarz
+                continue
             pos = s_von
             while pos < s_bis:
                 t = p.teil_bei(kam, pos)

@@ -1,7 +1,7 @@
 # Konzertschnitt
 
 Schlanker Multicam-Editor für das Chorkonzertvideo: **einmal auf den Mischpult-Ton
-synchronisieren, danach nur noch entscheiden, welche Kamera oben liegt.**
+synchronisieren, danach nur noch entscheiden, welcher Clip in der Wiedergabespur liegt.**
 Ergebnis ist eine `.kdenlive`-Datei (Feinschliff in Kdenlive) oder direkt ein
 gerendertes Video.
 
@@ -46,29 +46,55 @@ Arbeiten wie bisher in Kdenlive).
 
 ## Bedienung (F1 im Programm)
 
-Über der Zeitleiste liegt die Bedienleiste: Transport, Zeitanzeige,
-Schnittwerkzeuge, Ansicht (Mosaik/Programm/Vorschau) und Zoom.
+**Wiedergabespur:** Über den Kameraspuren liegt die Wiedergabespur. Nur was dort
+liegt, kommt ins Video; leere Abschnitte bleiben schwarz. Jede Kamera bleibt in
+ihrer eigenen Spur, außer sie liegt gerade oben. Legt man einen Clip hoch, geht
+der bisherige automatisch „nach Hause“ – nichts kann verrutschen.
 
-| Taste | Wirkung |
+**Zwei Monitore:** rechts das Programm (Inhalt der Wiedergabespur), links die
+Quelle: Mosaik aller Kameras (Klick auf eine Kachel = Kamera ab hier) oder die
+gewählte Spur.
+
+**Zwei Arbeitsweisen:**
+
+* *Multicam:* Lied abspielen und live Kameras drücken (1 … 9 oder Klick ins
+  Mosaik). Jeder Wechsel setzt einen Schnitt und legt die Kamera hoch.
+* *Klassisch:* beim Sichten Schnitte setzen (Strg halten + Klick oder C), dann
+  die guten Clips per Ziehen/Doppelklick in die Wiedergabespur legen.
+
+Danach mit **T** (Schnitte bearbeiten) jeden Schnitt bildgenau nachziehen.
+
+| Taste / Maus | Wirkung |
 |---|---|
 | Leertaste | Abspielen/Pause |
-| **1 … 9** | ab hier Kamera n oben (Schnitt durch alle Spuren, geht auch beim Abspielen) |
-| Strg+1 … 9 / Doppelklick auf Kamerazeile | Kamera für den ganzen Abschnitt |
+| **1 … 9**, Klick ins Mosaik | ab hier Kamera n in der Wiedergabe (Schnitt, auch beim Abspielen); dieselbe Kamera nochmal = nichts |
+| 0 | ab hier schwarz (Kamera geht nach Hause) |
+| Strg+1 … 9, Enter | Kamera n bzw. gewählte Spur für den ganzen Abschnitt |
+| Clip in die Wiedergabespur ziehen / doppelklicken | kommt hoch, der alte geht nach Hause |
+| Clip aus der Wiedergabespur ziehen / doppelklicken | nach Hause (schwarz) |
+| Klick auf Spurkopf oder Clip, ↑/↓ | Spur wählen (Quellmonitor) |
+| **Strg halten** | Schnittmodus, Zeiger „\|“: Klick in die Zeitleiste oder C = Schnitt am Abspielkopf |
+| **Strg+Alt halten** | eigene Schnittmarke folgt der Maus bildgenau (Mausrad: 1 Bild), Monitore zeigen ihr Bild; Klick oder C = Schnitt dort. Loslassen → zurück zum Abspielkopf |
 | C / Entf | Schnitt setzen / entfernen |
-| Schnittlinie ziehen | Clip verlängern/kürzen, bleibt synchron |
+| **T** (Esc beendet) | Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen oder anklicken; ←/→ 1 Bild, Umschalt 5, Alt 1 s; Strg+←/→ anderer Schnitt; Leertaste spielt 2 s davor bis 2 s danach; Quelle = letztes Bild davor („Aus“), Programm = erstes danach („Ein“) |
 | I, O oder Umschalt+Ziehen, dann **X** | Bereich auslassen, Ton wird übergeblendet |
 | Umschalt+X | auslassen mit Schwarzblende (Halbzeit) |
 | U | Auslassung wiederherstellen |
 | [ / ] | Videoanfang/-ende |
 | M | Lied-Marker (werden Guides in Kdenlive) |
-| F2 / F3 / V | Mosaik / Programm / **Schnittvorschau** (nur das fertige Video: Zeitleiste ohne Auslassungen, lückenlose Wiedergabe, Schwarzblenden) |
-| Tab | Mosaik ↔ Programm |
+| F2 / F3 / Tab | Quelle: Mosaik / gewählte Spur / umschalten |
+| V | Schnittvorschau: Zeitleiste und Wiedergabe in der Zeit des fertigen Videos (lückenlos, Schwarzblenden) |
 | Mausrad, mittlere Maustaste ziehen, Bildlaufleiste | Zeitleiste verschieben |
 | Strg+Mausrad, + / −, Zoomregler, Strg+0 | Zoom, ganzes Konzert |
 | ←/→, Umschalt, Alt | 1 Bild, 1 s, 10 s |
 | Strg+Z / Strg+Umschalt+Z | Rückgängig/Wiederholen |
 
-Gespeichert wird automatisch.
+Gespeichert wird automatisch. Ansicht › Quellmonitor zeigen schaltet den
+zweiten Player ab, falls der Rechner zu langsam ist.
+
+Hinweis Cinnamon/GNOME: Alt+Ziehen verschiebt dort Fenster, Strg+Alt+←/→
+wechselt die Arbeitsfläche. Die Schnittmarke wird deshalb mit Maus und Mausrad
+bewegt; statt Strg+Alt+Klick geht immer auch C.
 
 ## Architektur
 
@@ -88,6 +114,12 @@ tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildg
 
 - **Eine Zeitachse, nur Schnittpunkte.** Clips lassen sich gar nicht aus der
   Synchronisation ziehen. „Verlängern“ heißt: Schnittpunkt verschieben.
+  Schnitte gehen immer durch alle Spuren; je Abschnitt liegt höchstens eine
+  Kamera in der Wiedergabespur (`kamera: null` = schwarz, Projektformat 2).
+  Schnitte ohne Kamerawechsel bleiben stehen (Vorauswahl beim Sichten).
+- **Zwei Player auf demselben Mosaik-Proxy** statt einer Multicam-Engine: Der
+  Quellmonitor ist stumm und wird nachgeführt, sobald er mehr als 2 Bilder
+  vom Programm abweicht.
   Ein Verschieben gegen den Ton (Slip) gibt es nicht, weil es praktisch nie
   vorkommt. Falls doch, kann es später als Versatz pro Abschnitt dazukommen.
 - **JSON ist die Wahrheit, `.kdenlive` wird erzeugt.** Empfehlung: Feinschliff
@@ -115,8 +147,8 @@ tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildg
   mit gleicher Bildanzahl. Der Versatz bezieht sich auf das erste Bild, nicht
   auf Zeitstempel, deshalb stört Neukodieren nicht.
 - **Mosaik-Proxy statt Multicam-Ansicht:** Es wird nur ein kleines Video
-  dekodiert. Die Programmansicht ist derselbe Proxy, gezoomt, und kann daher
-  nicht asynchron werden.
+  dekodiert (je Monitor einmal). Eine einzelne Kamera ist derselbe Proxy,
+  gezoomt, und kann daher nicht asynchron werden.
 
 ## Bekannte Grenzen / nächste Schritte
 
