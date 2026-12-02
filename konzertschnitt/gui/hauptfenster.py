@@ -19,12 +19,11 @@ die Schnittentscheidungen der Sitzung vor.
 
 import copy
 import sys
-import traceback
 from pathlib import Path
 
 import threading
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
@@ -33,33 +32,15 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import analyse, kdenlive, proxy, sync
-from ..projekt import Marker, MasterTeil, Projekt
+from ..projekt import Kamera, Marker, MasterTeil, Projekt
 from .bedienleiste import Bedienleiste, Bildlauf
 from .analyse import AnalyseDialog
+from .aufgaben import Aufgabenverwaltung
 from .korb import Korb
 from .player import Player
 from .zeitleiste import PPF_TRIM, Zeitleiste, farbe, zeitcode
 
 ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "master")
-
-
-class _Arbeiter(QObject):
-    """Führt eine lange Aufgabe im Hintergrund aus."""
-    meldung = Signal(str)
-    fortschritt = Signal(float)
-    fertig = Signal(object)
-    fehler = Signal(str)
-
-    def __init__(self, aufgabe):
-        super().__init__()
-        self.aufgabe = aufgabe
-
-    def los(self):
-        try:
-            self.fertig.emit(self.aufgabe(self))
-        except Exception as e:                      # noqa: BLE001 – Fehler gehen an die GUI
-            traceback.print_exc()
-            self.fehler.emit(str(e))
 
 
 class Hauptfenster(QMainWindow):
@@ -79,7 +60,9 @@ class Hauptfenster(QMainWindow):
         self._halt_bei = None          # „Schnitt ansehen“: hier anhalten (Master-Frame)
         self._zoom_vorher = None
         self._edl = None               # behaltene Bereiche, die die Player gerade als EDL spielen
-        self._job = None
+        self.aufgaben = Aufgabenverwaltung(self)
+        self._neu_laden = False        # Proxy fertig geworden, während abgespielt wurde
+        self._aenderungen = 0          # zählt Bearbeitungen (für Hintergrundaufgaben an Kopien)
         self._ticks = 0
         self.vorschlaege = {}          # id(Teil) → (Teil, [SyncErgebnis], gewählter Index)
         self.ausrichten = False        # Modus „Material ausrichten“
@@ -143,10 +126,13 @@ class Hauptfenster(QMainWindow):
 
         self.status_pos = QLabel()
         self.status_fortschritt = QProgressBar()
-        self.status_fortschritt.setMaximumWidth(220)
+        self.status_fortschritt.setMaximumWidth(260)
+        self.status_fortschritt.setRange(0, 1000)
         self.status_fortschritt.hide()
         self.statusBar().addPermanentWidget(self.status_fortschritt)
         self.statusBar().addPermanentWidget(self.status_pos)
+        self.aufgaben.geaendert.connect(self._aufgaben_anzeigen)
+        self.aufgaben.meldung.connect(lambda text: self.statusBar().showMessage(text, 6000))
 
         self._speichern_timer = QTimer(self, singleShot=True, interval=1500, timeout=self._speichern)
         self._takt = QTimer(self, interval=40, timeout=self._tick)
@@ -376,41 +362,69 @@ class Hauptfenster(QMainWindow):
         self.vorschau_aktualisieren()
 
     def vorschau_aktualisieren(self):
-        """Pultton schreiben (falls Lagen sich geändert haben) und Mosaik-Proxy
-        erneuern – nur wenn nötig, mit Eintrag im Protokoll."""
+        """Alles zum Abspielen Nötige anstoßen – im Hintergrund, nichts blockiert:
+        Pultton neu schreiben (wenn sich Teile, Lagen oder Tempo geändert haben)
+        und fehlende Vorschau-Proxies erzeugen (einmal je Datei). Abgespielt wird
+        sofort mit dem, was schon da ist; fehlende Proxies sind solange schwarz."""
         if not self.p:
             return
         p = self.p
-        master = sync.master_noetig(p)
+        if sync.master_noetig(p) and not self.aufgaben.hat("pultton"):
+            self.protokoll("Pultton neu schreiben …")
+
+            def aufgabe(arb):
+                kopie = arb.daten
+                sync.master_schreiben(kopie, arb.meldung.emit)
+                return kopie, sync.huellkurve_laden(kopie)
+
+            def danach(erg):
+                kopie, env = erg
+                if self.p is not p:
+                    return
+                if kopie.master_stand() == p.master_stand():
+                    for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
+                        setattr(p.master, feld, getattr(kopie.master, feld))
+                    self._vorschau_veraltet = False
+                    self.zeitleiste.env = env
+                    self.zeitleiste.update()
+                    p.speichern()
+                    self._proxy_fertig()
+                else:
+                    self.vorschau_aktualisieren()      # inzwischen wieder geändert
+            self._hintergrund("Pultton schreiben", aufgabe, danach, art="pultton",
+                              vorbereiten=lambda: copy.deepcopy(self.p))
         fehlen = proxy.fehlende(p)
-        if not master and not fehlen:
-            self._vorschau_veraltet = False
-            self._proxy_laden()
-            return
-        for pl in self._player():
-            pl.pause()
-        self.protokoll(", ".join((["Pultton neu schreiben"] if master else []) +
-                                 ([f"{len(fehlen)} Vorschau-Proxy(s) erzeugen (einmalig je Datei)"] if fehlen else []))
-                       + " …")
+        if fehlen and not self.aufgaben.hat("proxy"):
+            self.protokoll(f"{len(fehlen)} Vorschau-Proxy(s) erzeugen (einmal je Datei) – fehlende Clips solange schwarz")
 
-        def aufgabe(arb):
-            if master:
-                sync.master_schreiben(p, arb.meldung.emit)
-            env = sync.huellkurve_laden(p)
-            proxy.alle_erzeugen(p, fortschritt=arb.fortschritt.emit, meldung=arb.meldung.emit)
-            return env
+            def aufgabe(arb):
+                for n, d in enumerate(fehlen):
+                    arb.meldung.emit(f"Vorschau-Proxy {n + 1}/{len(fehlen)}: {Path(d).name}")
+                    proxy.clip_erzeugen(p, d, lambda a, n=n: arb.fortschritt.emit((n + a) / len(fehlen)))
+                    arb.zwischen.emit(d)
+                return len(fehlen)
 
-        def danach(env):
-            self._vorschau_veraltet = False
-            self.zeitleiste.env = env
-            p.speichern()
+            def danach(_):
+                if self.p is p:
+                    self._proxy_fertig()
+                    if proxy.fehlende(p):
+                        self.vorschau_aktualisieren()     # inzwischen neue Dateien importiert
+            self._hintergrund("Vorschau-Proxies", aufgabe, danach, art="proxy",
+                              zwischen=lambda _: self.p is p and self._proxy_fertig())
+        self._proxy_laden()
+
+    def _proxy_fertig(self):
+        """Neuer Proxy oder Pultton fertig: Schnittliste neu laden – beim
+        Abspielen erst beim nächsten Anhalten, damit nichts ruckelt."""
+        if self.programm.spielt:
+            self._neu_laden = True
+        else:
             self._proxy_laden()
-        self._hintergrund("Vorschau aktualisieren", aufgabe, danach)
 
     def _proxy_laden(self):
-        if not proxy.aktuell(self.p):
-            self.vorschau_aktualisieren()
+        if not self.p:
             return
+        self._neu_laden = False
         pos = self.zeitleiste.position
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
         namen = [k.name for k in self.p.kameras]
@@ -442,7 +456,7 @@ class Hauptfenster(QMainWindow):
             p.pfad = Path(ziel)
             p.speichern()
             return p.pfad
-        self._hintergrund("Projekt anlegen", aufgabe, lambda pfad: self.oeffnen(pfad))
+        self._hintergrund("Projekt anlegen", aufgabe, lambda pfad: self.oeffnen(pfad), art="lesen")
 
     def material_dialog(self):
         """Material nachträglich hinzufügen: Pultton-Teile, neue Kameras oder
@@ -454,20 +468,51 @@ class Hauptfenster(QMainWindow):
         if d.exec() != QDialog.Accepted:
             return
         _, master, kameras = d.werte()
-        self._speichern()
-        for pl in self._player():
-            pl.pause()
-        kopie = copy.deepcopy(self.p)              # die GUI arbeitet derweil am Original weiter
+        p = self.p
+        self.protokoll("Import: Dateien werden untersucht …")
 
         def aufgabe(arb):
-            n = kopie.material_hinzufuegen(master, kameras, meldung=arb.meldung.emit)
-            return kopie, n
+            # an einer Kopie vorbereiten (Umverpacken, Bilder zählen) – du schneidest derweil weiter
+            return arb.daten.material_hinzufuegen(master, kameras, meldung=arb.meldung.emit)
 
-        def danach(erg):
-            kopie, n = erg
-            self._projekt_uebernehmen(kopie, [])
-            self.protokoll(f"Import: {n} neue Datei(en) liegen im Korb")
-        self._hintergrund("Material hinzufügen", aufgabe, danach)
+        def danach(neue):
+            if self.p is not p:
+                return
+            self._import_eintragen(neue)
+        self._hintergrund("Material hinzufügen", aufgabe, danach, vorbereiten=lambda: copy.deepcopy(self.p))
+
+    def _import_eintragen(self, neue):
+        """Vorbereitete neue Teile in den aktuellen Stand eintragen (in den Korb)."""
+        p = self.p
+        if not neue:
+            self.protokoll("Import: nichts Neues")
+            return
+        self._merken()
+        kameras_vorher = [k.name for k in p.kameras]
+        bekannt = {p.datei(t.datei) for t in p.master.teile} | \
+            {p.datei(t.quelle or t.datei) for k in p.kameras for t in k.teile}
+        n = 0
+        for name, t in neue:
+            if p.datei(getattr(t, "quelle", "") or t.datei) in bekannt:
+                continue
+            if name is None:
+                if any(x.versatz is not None for x in p.master.teile):
+                    t.versatz, t.messung = None, {}
+                p.master.teile.append(t)
+            else:
+                try:
+                    k = p.kamera(name)
+                except KeyError:
+                    k = Kamera(name=name)
+                    p.kameras.append(k)
+                k.teile.append(t)
+            n += 1
+        p.master_aktualisieren()
+        if [k.name for k in p.kameras] != kameras_vorher:
+            self._kameras_einrichten()
+            self.zeitleiste.projekt_setzen(p, self.zeitleiste.env)
+        self.protokoll(f"Import: {n} neue Datei(en) liegen im Korb")
+        self._material_geaendert()
 
     def _projekt_uebernehmen(self, p, ergebnisse, vorher=None):
         """Ergebnis eines Hintergrundjobs (an einer Kopie) übernehmen. Mit
@@ -513,68 +558,44 @@ class Hauptfenster(QMainWindow):
         if pfad:
             self.oeffnen(pfad)
 
-    # ================= Hintergrundjobs =================
+    # ================= Hintergrundaufgaben =================
 
-    def _hintergrund(self, titel, aufgabe, danach=None):
-        if self._job:
-            QMessageBox.information(self, titel, "Es läuft noch eine andere Aufgabe.")
-            return
-        thread = QThread(self)
-        arb = _Arbeiter(aufgabe)
-        arb.moveToThread(thread)
-        thread.started.connect(arb.los)
-        # Ziele sind Methoden dieses Fensters → Qt stellt sie im GUI-Thread zu
-        arb.meldung.connect(self._job_meldung)
-        arb.fortschritt.connect(self._job_fortschritt)
-        arb.fertig.connect(self._job_fertig)
-        arb.fehler.connect(self._job_fehler)
-        self.status_fortschritt.setRange(0, 1000)
-        self.status_fortschritt.setValue(0)
-        self.status_fortschritt.setFormat(f"{titel} %p%")
-        self.status_fortschritt.show()
-        self._job = (thread, arb, titel, danach)
-        thread.start()
+    def _hintergrund(self, titel, aufgabe, danach=None, art="lesen", zwischen=None, vorbereiten=None):
+        """Aufgabe starten – parallel zu anderen, sofern sie nicht aufeinander
+        warten müssen (Regeln in aufgaben.py). Wartende starten von selbst."""
+        return self.aufgaben.starten(titel, art, aufgabe, danach, zwischen, self._aufgabe_fehler, vorbereiten)
 
-    def _job_meldung(self, text):
-        self.statusBar().showMessage(text)
+    @property
+    def _job(self):
+        """Läuft oder wartet noch eine Aufgabe?"""
+        return self.aufgaben.aktiv
 
-    def _job_fortschritt(self, anteil):
-        self.status_fortschritt.setValue(int(anteil * 1000))
+    def _aufgabe_fehler(self, titel, text):
+        self.protokoll(f"{titel}: Fehler – {text}")
+        QMessageBox.critical(self, titel, text)
 
-    def _job_ende(self):
-        thread, arb, titel, danach = self._job
-        thread.quit()
-        thread.wait()
-        self._job = None
-        self.status_fortschritt.hide()
-        return titel, danach
-
-    def _job_fertig(self, ergebnis):
-        titel, danach = self._job_ende()
-        self.statusBar().showMessage(f"{titel}: fertig", 5000)
-        if danach:
-            danach(ergebnis)
-
-    def _job_fehler(self, fehler):
-        titel, _ = self._job_ende()
-        QMessageBox.critical(self, titel, fehler)
+    def _aufgaben_anzeigen(self):
+        v = self.aufgaben
+        self.korb.aufgaben_zeigen(v.laufend, v.wartend)
+        if v.laufend or v.wartend:
+            anteil = sum(a.anteil for a in v.laufend) / max(1, len(v.laufend))
+            self.status_fortschritt.setValue(int(anteil * 1000))
+            text = f"{len(v.laufend)} Aufgabe(n) laufen" + (f", {len(v.wartend)} wartet" if v.wartend else "")
+            self.status_fortschritt.setFormat(text if len(v.laufend) != 1 else f"{v.laufend[0].titel} %p%")
+            self.status_fortschritt.show()
+        else:
+            self.status_fortschritt.hide()
 
     def alles_automatisch(self):
-        """Alles im Korb: je Clip der beste sichere Vorschlag direkt platziert.
-        Bewusst ausgelöst, rückgängig machbar, jede Platzierung im Protokoll."""
+        """Alles im Korb: je Clip der beste sichere Vorschlag wird direkt
+        platziert – in Runden, denn Pultton-Teile finden ihren Platz erst über
+        schon platzierte Kameras. Jede Platzierung steht im Protokoll und ist
+        rückgängig machbar."""
         if not self.p or not self.p.im_korb():
             self.statusBar().showMessage("Der Korb ist leer", 3000)
             return
-        vorher = self._zustand()
-        kopie = copy.deepcopy(self.p)
-        for pl in self._player():
-            pl.pause()
-
-        def aufgabe(arb):
-            erg = sync.projekt_synchronisieren(kopie, meldung=arb.meldung.emit)
-            return kopie, erg
-        self._hintergrund("Alles automatisch einfügen", aufgabe,
-                          lambda erg: self._projekt_uebernehmen(erg[0], erg[1], vorher))
+        self.protokoll("Alles automatisch einfügen …")
+        self.passend_einfuegen(alle=True, automatisch=True)
 
     # ================= Korb: Vorschläge =================
 
@@ -612,20 +633,27 @@ class Hauptfenster(QMainWindow):
     def _teil_name(self, t):
         return t.name if hasattr(t, "name") else f"Pultton {Path(t.datei).name}"
 
-    def passend_einfuegen(self):
+    def passend_einfuegen(self, alle=False, automatisch=False):
         if not self.p:
             return
-        teile = [t for t in self.korb.gewaehlte_teile() if t.versatz is None] or [t for _, t in self.p.im_korb()]
+        p = self.p
+        teile = [] if alle else [t for t in self.korb.gewaehlte_teile() if t.versatz is None]
+        teile = teile or [t for _, t in p.im_korb()]
         if not teile:
             self.statusBar().showMessage("Nichts im Korb – zum Neu-Platzieren erst „Zurück in den Korb“", 4000)
             return
-        kopie = copy.deepcopy(self.p)
-        rueck = self._zuordnung(self.p, kopie)          # id(Teil in Kopie) → Original
-        hin = self._zuordnung(kopie, self.p)            # id(Original) → Teil in Kopie
-        k_teile = [hin[id(t)] for t in teile]
-        self.protokoll(f"Passend einfügen: suche Plätze für {len(teile)} Clip(s) …")
+        if not automatisch:
+            self.protokoll(f"Passend einfügen: suche Plätze für {len(teile)} Clip(s) …")
+        self.vorschau_aktualisieren()          # Pultton ggf. zuerst schreiben – diese Aufgabe wartet darauf
+
+        def vorbereiten():
+            kopie = copy.deepcopy(self.p)
+            hin = self._zuordnung(kopie, self.p)
+            noch = [t for t in teile if id(t) in hin and t.versatz is None]
+            return kopie, self._zuordnung(self.p, kopie), [hin[id(t)] for t in noch]
 
         def aufgabe(arb):
+            kopie, rueck, k_teile = arb.daten
             kams = [t for t in k_teile if not isinstance(t, MasterTeil)]
             mast = [t for t in k_teile if isinstance(t, MasterTeil)]
             erg = {}
@@ -633,10 +661,15 @@ class Hauptfenster(QMainWindow):
                 erg.update(sync.vorschlaege(kopie, kams, arb.meldung.emit, arb.fortschritt.emit))
             if mast:
                 erg.update(sync.master_vorschlaege(kopie, mast, arb.meldung.emit))
-            return kopie, erg
+            return kopie, rueck, erg
 
         def danach(daten):
-            kopie, erg = daten
+            kopie, rueck, erg = daten
+            if self.p is not p:
+                return
+            if automatisch:
+                self._automatisch_uebernehmen(kopie, rueck, erg)
+                return
             if kopie.master.geschrieben != self.p.master.geschrieben and \
                     kopie.master_stand() == self.p.master_stand():
                 for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
@@ -644,6 +677,8 @@ class Hauptfenster(QMainWindow):
             fps = float(self.p.fps)
             for ident, liste in erg.items():
                 t = rueck[ident]
+                if t.versatz is not None:          # inzwischen von Hand platziert
+                    continue
                 self.vorschlaege[id(t)] = (t, liste, 0)
                 if liste:
                     e = liste[0]
@@ -657,7 +692,43 @@ class Hauptfenster(QMainWindow):
             if erster:
                 self.springen(round(erster[1][erster[2]].lage(self.p) * fps))
                 self.zeitleiste.zeigen(self.zeitleiste.position)
-        self._hintergrund("Passend einfügen", aufgabe, danach)
+        self._hintergrund("Alles automatisch" if automatisch else "Passend einfügen", aufgabe, danach,
+                          vorbereiten=vorbereiten)
+
+    def _automatisch_uebernehmen(self, kopie, rueck, erg):
+        """Eine Runde „Alles automatisch“: beste sichere freie Lage je Clip übernehmen."""
+        fps = float(self.p.fps)
+        platziert = 0
+        for ident, liste in erg.items():
+            t = rueck[ident]
+            if t.versatz is not None:
+                continue
+            sicher = [e for e in liste if (isinstance(t, MasterTeil) or sync.verlaesslich(e, fps))
+                      and self.p.platz_frei(t, round(e.lage(self.p) * fps))]
+            if not sicher:
+                continue
+            e = sicher[0]
+            if not platziert:
+                self._merken()
+            info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
+                     "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
+                    else {**e.als_dict(), "methode": "auto"})
+            vorn = self.p.platzieren(t, e.lage(self.p), info)
+            platziert += 1
+            self.protokoll(f"Automatisch platziert: {self._teil_name(t)} bei "
+                           f"{zeitcode(round(t.versatz * fps), fps)}, Güte {e.guete:.1f}"
+                           + (f" – Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
+            for w in ([] if isinstance(t, MasterTeil) else e.warnungen(fps)):
+                self.protokoll(f"  ⚠ {self._teil_name(t)}: {w}")
+        if platziert:
+            self._material_geaendert()
+        rest = self.p.im_korb()
+        if platziert and rest:
+            self.passend_einfuegen(alle=True, automatisch=True)      # nächste Runde
+        else:
+            for _, t in rest:
+                self.protokoll(f"Kein sicherer Platz: {self._teil_name(t)} – passend einfügen oder von Hand")
+            self.protokoll(f"Alles automatisch: fertig, {len(rest)} Clip(s) im Korb")
 
     def _geister(self):
         p = self.p
@@ -768,17 +839,27 @@ class Hauptfenster(QMainWindow):
             QMessageBox.information(self, "Material analysieren",
                                     "Im Korb Dateien oder eine ganze Kamera auswählen (Strg/Umschalt für mehrere).")
             return
-        kopie = copy.deepcopy(self.p)
-        hin = self._zuordnung(kopie, self.p)
-        rueck = self._zuordnung(self.p, kopie)
-        paare = [(kopie.spur_von(hin[id(t)]), hin[id(t)]) for t in teile]
-        paare.sort(key=lambda kt: (kopie.kameras.index(kt[0]), Path(kt[1].quelle or kt[1].datei).name, kt[1].beginn))
-        self.protokoll(f"Material analysieren: {len(paare)} Datei(en) …")
+        p = self.p
+        self.protokoll(f"Material analysieren: {len(teile)} Datei(en) …")
+        self.vorschau_aktualisieren()
+
+        def vorbereiten():
+            kopie = copy.deepcopy(self.p)
+            hin = self._zuordnung(kopie, self.p)
+            paare = [(kopie.spur_von(hin[id(t)]), hin[id(t)]) for t in teile if id(t) in hin]
+            paare.sort(key=lambda kt: (kopie.kameras.index(kt[0]), Path(kt[1].quelle or kt[1].datei).name,
+                                       kt[1].beginn))
+            return kopie, paare, self._zuordnung(self.p, kopie)
 
         def aufgabe(arb):
-            return analyse.analysieren(kopie, paare, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
+            kopie, paare, rueck = arb.daten
+            return rueck, analyse.analysieren(kopie, paare, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
 
-        def danach(berichte):
+        def danach(erg):
+            rueck, berichte = erg
+            if self.p is not p:
+                return
+            berichte = [b for b in berichte if any(t is rueck[id(b.teil)] for k in self.p.kameras for t in k.teile)]
             for b in berichte:                           # zurück auf die Originale
                 b.teil = rueck[id(b.teil)]
                 b.kamera = self.p.spur_von(b.teil)
@@ -787,40 +868,59 @@ class Hauptfenster(QMainWindow):
             d = AnalyseDialog(self.p, berichte, self)
             if d.exec() == QDialog.Accepted:
                 self._analyse_anwenden(*d.ergebnis())
-        self._hintergrund("Material analysieren", aufgabe, danach)
+        self._hintergrund("Material analysieren", aufgabe, danach, vorbereiten=vorbereiten)
 
     def _analyse_anwenden(self, zusammen, teilen):
+        """Teilen geht sofort (nur Verwaltung), Zusammenfügen kopiert Dateien
+        im Hintergrund und wird danach in den aktuellen Stand eingetragen."""
         if not zusammen and not teilen:
             return
-        vorher = self._zustand()
-        kopie = copy.deepcopy(self.p)
-        hin = self._zuordnung(kopie, self.p)
-        z = [(kopie.kamera(k.name), [hin[id(t)] for t in teile]) for k, teile in zusammen]
-        t_ = [(kopie.kamera(k.name), hin[id(t)], frames) for k, t, frames in teilen.values()]
-        for pl in self._player():
-            pl.pause()
+        p = self.p
+        if not zusammen:
+            self._teilen_eintragen(teilen, {})
+            return
+
+        def vorbereiten():
+            kopie = copy.deepcopy(self.p)
+            hin = self._zuordnung(kopie, self.p)
+            return kopie, [(k, teile, kopie.kamera(k.name), [hin[id(t)] for t in teile])
+                           for k, teile in zusammen if all(id(t) in hin for t in teile)]
 
         def aufgabe(arb):
-            zeilen = []
+            kopie, auftraege = arb.daten
+            return [(k, teile, analyse.zusammenfuegen(kopie, kk, k_teile, meldung=arb.meldung.emit))
+                    for k, teile, kk, k_teile in auftraege]
+
+        def danach(ergebnisse):
+            if self.p is not p:
+                return
+            self._merken()
             ersetzt = {}
-            for k, teile in z:
-                neu = analyse.zusammenfuegen(kopie, k, teile, meldung=arb.meldung.emit)
-                zeilen.append(f"Zusammengefügt ({k.name}): {' + '.join(t.name for t in teile)} → {neu.name}")
+            for k, teile, neu in ergebnisse:
+                if not all(any(t is x for x in k.teile) for t in teile):
+                    self.protokoll(f"Nicht zusammengefügt ({k.name}): Teile haben sich inzwischen geändert")
+                    continue
+                neu.versatz = teile[0].versatz
+                i = next(i for i, x in enumerate(k.teile) if x is teile[0])
+                k.teile = [x for x in k.teile if not any(x is t for t in teile)]
+                k.teile.insert(i, neu)
                 for t in teile:
                     ersetzt[id(t)] = neu
-            for k, t, frames in t_:
-                if id(t) in ersetzt:              # wurde gerade zusammengefügt – Schnitte gelten für die erste Datei
-                    t = ersetzt[id(t)]
-                stuecke = analyse.teilen(kopie, k, t, frames)
-                zeilen.append(f"Geteilt ({k.name}): {t.name} → {len(stuecke)} Teil-Clips")
-            return kopie, zeilen
+                self.protokoll(f"Zusammengefügt ({k.name}): {' + '.join(t.name for t in teile)} → {neu.name}")
+            self._teilen_eintragen(teilen, ersetzt, gemerkt=True)
+        self._hintergrund("Analyse anwenden", aufgabe, danach, vorbereiten=vorbereiten)
 
-        def danach(erg):
-            kopie, zeilen = erg
-            self._projekt_uebernehmen(kopie, [], vorher)
-            for zeile in zeilen:
-                self.protokoll(zeile)
-        self._hintergrund("Analyse anwenden", aufgabe, danach)
+    def _teilen_eintragen(self, teilen, ersetzt, gemerkt=False):
+        for k, t, frames in teilen.values():
+            t = ersetzt.get(id(t), t)          # gerade zusammengefügt – Schnitte gelten ab der ersten Datei
+            if not any(t is x for x in k.teile):
+                continue
+            if not gemerkt:
+                self._merken()
+                gemerkt = True
+            stuecke = analyse.teilen(self.p, k, t, frames)
+            self.protokoll(f"Geteilt ({k.name}): {t.name} → {len(stuecke)} Teil-Clips")
+        self._material_geaendert()
 
     # ================= Pultton-Drift =================
 
@@ -830,11 +930,11 @@ class Hauptfenster(QMainWindow):
         if not any(t.versatz is not None for k in self.p.kameras for t in k.teile):
             QMessageBox.information(self, "Pultton-Drift", "Erst Kameraclips platzieren.")
             return
-        kopie = copy.deepcopy(self.p)
         self.protokoll("Pultton-Drift prüfen …")
+        self.vorschau_aktualisieren()
 
         def aufgabe(arb):
-            return sync.drift_messen(kopie, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
+            return sync.drift_messen(arb.daten, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit)
 
         def danach(erg):
             zeilen, gemeinsam, spanne = erg
@@ -844,23 +944,32 @@ class Hauptfenster(QMainWindow):
             d = DriftDialog(zeilen, gemeinsam, spanne, self)
             if d.exec() == QDialog.Accepted and gemeinsam is not None:
                 self._tempo_angleichen(gemeinsam)
-        self._hintergrund("Pultton-Drift prüfen", aufgabe, danach)
+        self._hintergrund("Pultton-Drift prüfen", aufgabe, danach, vorbereiten=lambda: copy.deepcopy(self.p))
 
     def _tempo_angleichen(self, ppm):
-        vorher = self._zustand()
-        kopie = copy.deepcopy(self.p)
-        for pl in self._player():
-            pl.pause()
+        """Skaliert alle Positionen – läuft deshalb allein (Art „aendern“).
+        Was währenddessen bearbeitet wird, ginge verloren; das Protokoll warnt."""
+        stand = {}
+
+        def vorbereiten():
+            stand["vorher"], stand["zaehler"] = self._zustand(), self._aenderungen
+            for pl in self._player():
+                pl.pause()
+            return copy.deepcopy(self.p)
 
         def aufgabe(arb):
-            return kopie, sync.tempo_angleichen(kopie, ppm * 1e-6, meldung=arb.meldung.emit)
+            return arb.daten, sync.tempo_angleichen(arb.daten, ppm * 1e-6, meldung=arb.meldung.emit)
 
         def danach(erg):
             kopie, zeilen = erg
-            self._projekt_uebernehmen(kopie, [], vorher)
+            if self._aenderungen != stand["zaehler"]:
+                self.protokoll("⚠ Während des Angleichens gemachte Änderungen sind überschrieben – "
+                               "Strg+Z holt den Stand vor dem Angleichen zurück")
+            self._projekt_uebernehmen(kopie, [], stand["vorher"])
             for z in zeilen:
                 self.protokoll(z.strip())
-        self._hintergrund("Pultton angleichen", aufgabe, danach)
+        self.protokoll("Pultton angleichen – bitte währenddessen nicht schneiden")
+        self._hintergrund("Pultton angleichen", aufgabe, danach, art="aendern", vorbereiten=vorbereiten)
 
     # ================= Material ausrichten =================
 
@@ -1006,8 +1115,9 @@ class Hauptfenster(QMainWindow):
         if not pfad:
             return
         self._luecken_warnen()
-        p = self.p
-        self._hintergrund("Kdenlive-Export", lambda arb: kdenlive.exportieren(p, pfad, rohspuren=roh))
+        self._hintergrund("Kdenlive-Export", lambda arb: kdenlive.exportieren(arb.daten, pfad, rohspuren=roh),
+                          lambda _: self.protokoll(f"Kdenlive-Export fertig: {pfad}"), art="export",
+                          vorbereiten=lambda: copy.deepcopy(self.p))
 
     def rendern_dialog(self, vorschau=False):
         if not self.p:
@@ -1017,9 +1127,9 @@ class Hauptfenster(QMainWindow):
         if not pfad:
             return
         self._luecken_warnen()
-        p = self.p
         self._hintergrund("Rendern", lambda arb: kdenlive.rendern(
-            p, pfad, vorschau=vorschau, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit))
+            arb.daten, pfad, vorschau=vorschau, meldung=arb.meldung.emit, fortschritt=arb.fortschritt.emit),
+            lambda _: self.protokoll(f"Rendern fertig: {pfad}"), art="export", vorbereiten=lambda: copy.deepcopy(self.p))
 
     def _luecken_warnen(self):
         l = self.p.luecken()
@@ -1182,6 +1292,8 @@ class Hauptfenster(QMainWindow):
         if not spielt:
             if self.quelle.spielt:
                 self.quelle.pause()
+            if self._neu_laden:
+                self._proxy_laden()
             if self._ticks % 25 == 0:                                 # Overlay nach Größenänderung
                 marke = self.schnittmarke
                 self._ansicht(self.zeitleiste.position if marke is None else marke, erzwingen=True)
@@ -1441,6 +1553,7 @@ class Hauptfenster(QMainWindow):
     def _merken(self):
         if not self.p:
             return
+        self._aenderungen += 1
         self.rueck.append(self._zustand())
         self.rueck = self.rueck[-500:]
         self.vor.clear()
@@ -1691,9 +1804,11 @@ class Hauptfenster(QMainWindow):
 
     def closeEvent(self, e):
         if self._job:
-            if QMessageBox.question(self, "Beenden", "Eine Aufgabe läuft noch. Trotzdem beenden?") != QMessageBox.Yes:
+            if QMessageBox.question(self, "Beenden", "Es laufen noch Aufgaben. Trotzdem beenden? "
+                                    "(Laufende werden zu Ende gebracht, wartende verworfen.)") != QMessageBox.Yes:
                 e.ignore()
                 return
+            self.aufgaben.alle_beenden()
         self._speichern()
         QApplication.instance().removeEventFilter(self)
         for pl in self._player():

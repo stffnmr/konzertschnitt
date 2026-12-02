@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QColor, QDrag
-from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QPushButton, QTabWidget, QTreeWidget,
+from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QProgressBar, QPushButton, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .zeitleiste import MIME, farbe, zeitcode
@@ -83,6 +83,14 @@ class Korb(QWidget):
         self.protokoll.setMaximumBlockCount(5000)
         self.reiter.addTab(self.protokoll, "Protokoll")
 
+        self.aufgaben = QTreeWidget()
+        self.aufgaben.setColumnCount(3)
+        self.aufgaben.setHeaderLabels(["Aufgabe", "Fortschritt", "Stand"])
+        self.aufgaben.setColumnWidth(0, 150)
+        self.aufgaben.setColumnWidth(1, 90)
+        self.aufgaben.setRootIsDecorated(False)
+        self.reiter.addTab(self.aufgaben, "Aufgaben")
+
     # ---------- Anzeige ----------
 
     def gewaehlte_teile(self, gruppen=False):
@@ -152,6 +160,25 @@ class Korb(QWidget):
         t = item.data(0, Qt.UserRole)
         if t is not None:
             self.teilGewaehlt.emit(t)
+
+    def aufgaben_zeigen(self, laufend, wartend):
+        """Laufende und wartende Hintergrundaufgaben mit Fortschritt."""
+        self.aufgaben.clear()
+        for a in laufend + wartend:
+            it = QTreeWidgetItem([a.titel, "", a.text])
+            it.setToolTip(2, a.text)
+            self.aufgaben.addTopLevelItem(it)
+            if a in laufend:
+                balken = QProgressBar()
+                balken.setRange(0, 1000)
+                balken.setValue(int(a.anteil * 1000))
+                balken.setMaximumHeight(16)
+                self.aufgaben.setItemWidget(it, 1, balken)
+            else:
+                it.setText(1, "wartet")
+                it.setForeground(1, QColor("#d0a030"))
+        n = len(laufend) + len(wartend)
+        self.reiter.setTabText(2, f"Aufgaben ({n})" if n else "Aufgaben")
 
     def melden(self, text):
         self.protokoll.appendPlainText(f"{time.strftime('%H:%M:%S')}  {text}")

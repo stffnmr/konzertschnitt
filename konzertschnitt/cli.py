@@ -40,7 +40,7 @@ def _hinzufuegen(a):
     kameras = {name: dateien for name, *dateien in (a.kamera or [])}
     n = p.material_hinzufuegen(a.master or [], kameras, umverpacken=not a.original)
     p.speichern()
-    print(f"{n} neue Teile – jetzt „ks sync {a.projekt}“ (oder in der GUI öffnen)")
+    print(f"{len(n)} neue Teile im Korb – jetzt „ks sync {a.projekt}“ (oder in der GUI einfügen)")
 
 
 def _mux(a):

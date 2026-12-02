@@ -493,3 +493,31 @@ def test_leertaste_und_pfeile_trotz_fokus_im_korb(sichtbar, monkeypatch):
     assert f.programm.spielt
     taste(Qt.Key_Space)
     assert not f.programm.spielt
+
+
+def test_import_laeuft_neben_dem_schneiden(fenster, material):
+    """Import rechnet an einer Kopie; was währenddessen geschnitten wird, bleibt."""
+    f = fenster
+    ordner, _ = material
+    from konzertschnitt.gui import hauptfenster
+
+    class Dialog:
+        def __init__(self, *a):
+            pass
+
+        def exec(self):
+            return hauptfenster.QDialog.Accepted
+
+        def werte(self):
+            return "", [], {"Neu": [str(ordner / "Stativ_00001.MTS")]}
+    hauptfenster.ImportDialog, alt = Dialog, hauptfenster.ImportDialog
+    try:
+        f.material_dialog()
+        f.springen(1234)
+        f.schnitt_setzen()                              # während der Import läuft
+        _warten(f)
+    finally:
+        hauptfenster.ImportDialog = alt
+    assert f.p.schnitt_bei(1234) is not None
+    assert [k.name for k in f.p.kameras][-1] == "Neu" and f.p.kamera("Neu").teile[0].versatz is None
+    assert "Import: 1 neue Datei" in f.korb.protokoll.toPlainText()

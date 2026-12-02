@@ -158,11 +158,10 @@ class Projekt:
 
     def material_hinzufuegen(self, master_dateien=(), kameras=None, umverpacken=True, meldung=print):
         """Pultton-Teile und Kamerateile hinzufügen (auch in ein bestehendes
-        Projekt). Neue Teile sind noch nicht synchron (``versatz`` None);
-        ``sync.projekt_synchronisieren`` ordnet und synchronisiert sie.
-        Gibt die Zahl der neuen Teile zurück."""
+        Projekt). Neue Teile liegen im Korb (``versatz`` None). Gibt die neuen
+        Teile zurück: [(Kameraname oder None für Pultton, Teil)]."""
         basis = self.basis
-        neu = 0
+        neu = []
         bekannt = {self.datei(t.datei) for t in self.master.teile}
         for d in master_dateien:
             pfad = Path(d).resolve()
@@ -172,10 +171,11 @@ class Projekt:
             m = medien.untersuchen(pfad)
             if not m.hat_audio:
                 raise ValueError(f"{d}: keine Tonspur")
-            self.master.teile.append(MasterTeil(datei=_relativ(pfad, basis), dauer=m.dauer,
-                                                abtastrate=m.abtastrate, dateigroesse=m.dateigroesse))
+            mt = MasterTeil(datei=_relativ(pfad, basis), dauer=m.dauer,
+                            abtastrate=m.abtastrate, dateigroesse=m.dateigroesse)
+            self.master.teile.append(mt)
             bekannt.add(pfad)
-            neu += 1
+            neu.append((None, mt))
         if self.master.teile and all(t.versatz is None for t in self.master.teile):
             # Der erste Pultton-Teil legt die Zeitachse fest; weitere Teile liegen im Korb.
             t = self.master.teile[0]
@@ -207,12 +207,12 @@ class Projekt:
                     raise ValueError(f"{quelle}: kein Video")
                 if info.fps != self.fps:
                     raise ValueError(f"{quelle.name}: {info.fps} fps, Projekt hat {self.fps} fps")
-                kam.teile.append(Teil(
-                    datei=_relativ(d, basis), frames=info.frames, dauer=info.dauer,
-                    video_start=info.video_start or 0.0, audio_start=info.audio_start,
-                    dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else ""))
+                t = Teil(datei=_relativ(d, basis), frames=info.frames, dauer=info.dauer,
+                         video_start=info.video_start or 0.0, audio_start=info.audio_start,
+                         dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else "")
+                kam.teile.append(t)
                 bekannt.add(quelle)
-                neu += 1
+                neu.append((name, t))
         return neu
 
     def verschieben(self, frames):

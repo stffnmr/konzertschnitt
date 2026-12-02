@@ -134,8 +134,9 @@ def _luecke(fueller, sek):
 def _kamera_spur(projekt, kamera, bereiche, schwarz):
     """Einträge einer Kameraspur über die Bereiche [(von, bis)] in Frames."""
     fps = float(projekt.fps)
-    clips = sorted(((t.versatz_frames(projekt.fps), t) for t in kamera.teile if t.versatz is not None),
-                   key=lambda x: x[0])
+    # Clips ohne fertigen Proxy bleiben solange schwarz (er wird gerade erzeugt)
+    clips = sorted(((t.versatz_frames(projekt.fps), t) for t in kamera.teile
+                    if t.versatz is not None and clip_pfad(projekt, t.datei).exists()), key=lambda x: x[0])
     aus = []
     for von, bis in bereiche:
         pos = von

@@ -132,7 +132,7 @@ def test_kamera_nachtraeglich(material, tmp_path):
     p.schneiden(300, "Seite")
     n = p.material_hinzufuegen(kameras={"Hand": [ordner / "Hand_H1.ts", ordner / "Hand_H2.ts"],
                                         "Seite": [ordner / "Seite_H1.mp4"]}, meldung=lambda *_: None)
-    assert n == 2                                                      # Seite war schon da
+    assert len(n) == 2                                                 # Seite war schon da
     sync.projekt_synchronisieren(p, meldung=lambda *_: None)
     assert [(a.ab, a.kamera) for a in p.schnitt] == [(0, None), (300, "Seite")]
     wahr = wahrheit["kameras"]["Hand"]
