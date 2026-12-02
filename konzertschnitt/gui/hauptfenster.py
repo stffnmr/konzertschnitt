@@ -2109,7 +2109,8 @@ Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutsch
 „Material ausrichten“ in einer entsperrten Spur.</p>
 <h3>Maus</h3>
 <table cellspacing=4>
-<tr><td>Klick/Ziehen ins Lineal oder eine Spur</td><td>Abspielkopf</td></tr>
+<tr><td>Klick/Ziehen ins Lineal, in Pultton- oder Lieder-Zeile, Abspiellinie ziehen</td><td>Abspielkopf</td></tr>
+<tr><td>Klick in eine Kamera- oder Wiedergabespur</td><td>wählt nur – der Abspielkopf bleibt stehen</td></tr>
 <tr><td>Strg+Klick in die Zeitleiste</td><td>Schnitt am Abspielkopf (auch beim Abspielen)</td></tr>
 <tr><td>Strg+Alt halten</td><td>eigene Schnittmarke folgt der Maus, Mausrad = 1 Bild, Klick schneidet dort</td></tr>
 <tr><td>Clip in die Wiedergabespur ziehen / doppelklicken</td><td>kommt hoch, der alte geht nach Hause</td></tr>

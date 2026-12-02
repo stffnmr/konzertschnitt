@@ -107,6 +107,7 @@ Kürzeln erzeugt). Das Wichtigste:
 | **1 … 9 / 0**, Klick ins Mosaik | ab hier Kamera n bzw. schwarz (auch beim Abspielen) |
 | Strg+1 … 9 / Strg+0, Enter | ganzer Abschnitt: Kamera n / schwarz, gewählte Spur |
 | Clip in die Wiedergabespur ziehen / doppelklicken | hoch; der alte geht nach Hause (heraus = schwarz) |
+| Klick/Ziehen im Lineal, in Pultton- oder Lieder-Zeile, Abspiellinie ziehen | Abspielkopf setzen – ein Klick in eine Spur wählt nur |
 | **Strg halten** + Klick, C | Schnitt am Abspielkopf (auch beim Abspielen) |
 | **Strg+Alt halten** | eigene Schnittmarke folgt der Maus (Mausrad 1 Bild); Klick/C schneidet dort |
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |

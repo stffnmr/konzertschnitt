@@ -19,7 +19,9 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
   entsperrten Spur lassen sich Clips verschieben – nie über einen Nachbarn,
   vor den Anfang nur durch Verschieben des ganzen Projekts. Clips aus dem
   Korb werden in ihre Spur gezogen. Vorschläge erscheinen gestrichelt.
-* Klick/Ziehen ins Lineal → Abspielkopf, Umschalt+Ziehen → Bereich markieren
+* Abspielkopf: Klick/Ziehen im Lineal, in Pultton- oder Lieder-Zeile oder die
+  Abspiellinie selbst ziehen. Ein Klick in eine Spur wählt nur (bewegt ihn nicht).
+* Umschalt+Ziehen → Bereich markieren
 * Mausrad → verschieben, Strg+Mausrad → zoomen, mittlere Maustaste ziehen → verschieben
 * Auge/Lautsprecher im Spurkopf → Spur unsichtbar/stumm
 """
@@ -697,6 +699,10 @@ class Zeitleiste(QWidget):
         if self._ziehen and self._ziehen[0] == "clip":
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if pos is not None and pos.x() >= KOPF and self._zeile(pos.y())[0] in ("kamera", "wiedergabe") \
+                and abs(pos.x() - self._x(self.position)) <= 4 and not self.trimmen:
+            self.setCursor(Qt.SplitHCursor)        # Abspiellinie greifbar
+            return
         if pos is not None and self.ausrichten and pos.x() >= KOPF:
             art, i = self._zeile(pos.y())
             if art in ("kamera", "master"):
@@ -806,11 +812,15 @@ class Zeitleiste(QWidget):
             self._schnitt_gemerkt = False
             self.aktiver_schnitt = s
             self.schnittGewaehlt.emit(s)
+        elif art in ("kamera", "wiedergabe") and abs(x - self._x(self.position)) <= 4:
+            self._ziehen = ("kopf",)               # die Abspiellinie selbst gegriffen
         elif art in ("kamera", "wiedergabe"):
+            # Klick in eine Spur wählt nur – der Abspielkopf bleibt stehen (wie in
+            # Premiere/Resolve/Kdenlive); gesetzt wird er im Lineal, in Pultton-
+            # und Lieder-Zeile oder durch Ziehen der Abspiellinie.
             if art == "kamera":
                 self.spurGewaehlt.emit(i, False)
             self._ziehen = ("klick", art, i, x, y, frame)
-            self.positionGewaehlt.emit(max(0, frame))
         else:
             self._ziehen = ("kopf",)
             self.positionGewaehlt.emit(max(0, frame))
@@ -856,12 +866,12 @@ class Zeitleiste(QWidget):
                     kam = self.p.schnitt[idx].kamera
                     ki = [k.name for k in self.p.kameras].index(kam) if kam else None
                     if kam is None:
-                        self._ziehen = ("kopf",)
+                        self._ziehen = ("nichts",)
                         return
                 self._ziehen = ("clip", quelle, ki, von, bis)
                 self._cursor(None)
             else:
-                self._ziehen = ("kopf",)
+                self._ziehen = ("nichts",)         # waagrecht in einer Spur: nichts (kein Abspielkopf)
         if self._ziehen[0] == "schnitt":
             _, idx, versatz = self._ziehen
             alt = self.p.schnitt[idx].ab

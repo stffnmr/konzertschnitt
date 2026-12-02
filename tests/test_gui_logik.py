@@ -248,16 +248,29 @@ def test_maus_clip_hoch_und_nach_hause(sichtbar):
     assert f.p.kamera_bei(1100) is None
 
 
-def test_maus_waagrecht_ist_abspielkopf(sichtbar):
+def test_spurklick_bewegt_abspielkopf_nicht(sichtbar):
+    """Wie in Premiere/Resolve/Kdenlive: Spuren wählen nur; der Abspielkopf
+    kommt aus dem Lineal (bzw. Pultton-/Lieder-Zeile) oder durch Ziehen der Linie."""
     from konzertschnitt.gui import zeitleiste as zl
     f = sichtbar
     z = f.zeitleiste
-    y = zl.SPUREN_Y + zl.SPUR / 2
-    _maus(z, "druck", z._x(500), y)
-    _maus(z, "zug", z._x(800), y + 2)
-    _maus(z, "los", z._x(800), y + 2)
-    assert abs(z.position - 800) <= 2 and [a.kamera for a in f.p.schnitt] == ["Seite", "Hand"]
-
+    f.springen(300)
+    y = zl.SPUREN_Y + 2 * zl.SPUR + zl.SPUR / 2          # Stativ
+    _maus(z, "druck", z._x(1100), y)
+    _maus(z, "zug", z._x(1400), y + 2)
+    _maus(z, "los", z._x(1400), y + 2)
+    assert z.position == 300 and z.gewaehlt == 2
+    _maus(z, "doppel", z._x(1100), y)                   # Stativ hoch – Abspielkopf bleibt
+    assert f.p.kamera_bei(1100) == "Stativ" and z.position == 300
+    _maus(z, "druck", z._x(800), zl.LINEAL / 2)         # Lineal setzt
+    _maus(z, "zug", z._x(900), zl.LINEAL / 2)
+    _maus(z, "los", z._x(900), zl.LINEAL / 2)
+    assert abs(z.position - 900) <= 2
+    x = z._x(z.position)                                # Abspiellinie in einer Spur greifen
+    _maus(z, "druck", x + 1, y)
+    _maus(z, "zug", z._x(1500), y)
+    _maus(z, "los", z._x(1500), y)
+    assert abs(z.position - 1500) <= 2
 
 def test_tasten_strg_alt(sichtbar, monkeypatch):
     from PySide6.QtCore import QEvent, Qt
