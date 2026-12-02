@@ -330,7 +330,7 @@ class Hauptfenster(QMainWindow):
 
         for akt in list(self.actions()):
             if akt.shortcut().toString():
-                akt.setToolTip(f"{akt.text().replace('&', '')}  ({akt.shortcut().toString()})")
+                akt.setToolTip(f"{akt.text().replace('&', '')}  ({tastenname(akt.shortcut())})")
         for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_import, "Material …"),
                           (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …"),
                           (self.a_rueck, "↶"), (self.a_vor, "↷")):
@@ -2068,7 +2068,7 @@ class Hauptfenster(QMainWindow):
         gezeigt = set()
 
         def kurz(akt):
-            return " · ".join(k.toString(QKeySequence.NativeText) for k in akt.shortcuts())
+            return " · ".join(tastenname(k) for k in akt.shortcuts())
         for menue_akt in self.menuBar().actions():
             menue = menue_akt.menu()
             if menue is None:
@@ -2364,6 +2364,17 @@ class DriftDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+
+def tastenname(folge):
+    """Tastenkürzel deutsch, unabhängig von der Qt-Übersetzung."""
+    text = folge.toString(QKeySequence.PortableText)
+    for en, de in (("Ctrl", "Strg"), ("Shift", "Umschalt"), ("Del", "Entf"), ("Backspace", "Rücktaste"),
+                   ("PgUp", "Bild↑"), ("PgDown", "Bild↓"), ("Home", "Pos1"), ("End", "Ende"), ("Space", "Leertaste"),
+                   ("Left", "←"), ("Right", "→"), ("Up", "↑"), ("Down", "↓"), ("Return", "Enter"), ("Esc", "Esc"),
+                   ("Ins", "Einfg")):
+        text = text.replace(en, de)
+    return text
 
 
 KORB_TASTEN = {Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_Up, Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter,
