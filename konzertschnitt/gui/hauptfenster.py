@@ -46,6 +46,7 @@ ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "ma
 
 class Hauptfenster(QMainWindow):
     _huellkurveFertig = Signal(object, object)     # (Teil, Hüllkurve) aus dem Hintergrund
+    _masterEnvFertig = Signal(str, object)         # (Pultton-Datei, Hüllkurve der ganzen Datei)
 
     def __init__(self):
         super().__init__()
@@ -127,6 +128,9 @@ class Hauptfenster(QMainWindow):
         z.clipVerschoben.connect(self._clip_verschoben)
         z.clipAbgelegt.connect(lambda t, v: self._clip_verschoben(t, v, aus_korb=True))
         z.clipGetrimmt.connect(self._clip_getrimmt)
+        z.env_anfordern = self._pultton_env_anfordern
+        self._masterEnvFertig.connect(self._pultton_env_da)
+        self._env_laeuft = set()
         z.clipAktion.connect(self._clip_aktion)
         z.sperreUmschalten.connect(self._sperre)
         z.teil_finden = self._teil_finden
@@ -1120,6 +1124,29 @@ class Hauptfenster(QMainWindow):
                 except RuntimeError:                 # Fenster schon geschlossen
                     pass
             threading.Thread(target=rechnen, daemon=True).start()
+
+    def _pultton_env_anfordern(self, t):
+        """Zeitleiste braucht die Wellenform eines Pultton-Clips: einmal je Datei im Hintergrund."""
+        if not self.p or t.datei in self._env_laeuft:
+            return
+        self._env_laeuft.add(t.datei)
+        p, datei = self.p, t.datei
+
+        def rechnen():
+            try:
+                env = sync.teil_huellkurve(p, t)
+            except Exception:                          # noqa: BLE001 – Datei fehlt o. ä.: keine Welle
+                env = None
+            try:
+                self._masterEnvFertig.emit(datei, env)
+            except RuntimeError:                       # Fenster schon geschlossen
+                pass
+        threading.Thread(target=rechnen, daemon=True).start()
+
+    def _pultton_env_da(self, datei, env):
+        if env is not None:
+            self.zeitleiste.teil_envs[datei] = env
+        self.zeitleiste.update()
 
     def _huellkurve_da(self, t, env):
         self._env_cache[id(t)] = env

@@ -162,6 +162,8 @@ class Zeitleiste(QWidget):
         super().__init__(parent)
         self.p = None
         self.env = None
+        self.teil_envs = {}       # Pultton-Datei → Hüllkurve der ganzen Datei (Wellenform je Clip)
+        self.env_anfordern = lambda teil: None   # vom Hauptfenster: Hüllkurve im Hintergrund berechnen
         self.achse = Achse()
         self.position = 0         # Master-Frame
         self.links = 0.0          # Achsen-Frame am linken Rand
@@ -189,6 +191,8 @@ class Zeitleiste(QWidget):
     # ---------- Daten ----------
 
     def projekt_setzen(self, projekt, huellkurve=None):
+        if projekt is not self.p and (self.p is None or projekt.pfad != self.p.pfad):
+            self.teil_envs = {}
         self.p = projekt
         self.env = huellkurve
         self.achse = Achse(projekt, self.achse.vorschau)
@@ -420,24 +424,30 @@ class Zeitleiste(QWidget):
         # Master-Wellenform
         ym = kam_unten
         g.fillRect(KOPF, ym, b - KOPF, MASTER - 1, QColor("#222a2a"))
-        if self.env is not None and len(self.env):
+        if self.ausrichten or p.master_veraltet:
+            # Clips werden gerade bewegt/gekürzt bzw. die verschmolzene Datei ist
+            # noch alt → Wellenform je Clip an seiner (Zieh-)Lage
+            self._welle_teile(g, ym, MASTER - 2)
+        elif self.env is not None and len(self.env):
             self._welle(g, ym, MASTER - 2)
         # Pultton-Übergänge: Lücken (still) schraffiert, lückenlose Stellen gepunktet
-        for von, bis, methode in p.master_luecken():
-            self._balken(g, von, bis, ym, MASTER - 1, QBrush(QColor("#d08a20"), Qt.BDiagPattern))
-            x0, x1 = max(KOPF, self._x(von)), min(b, self._x(bis))
-            if x1 - x0 > 50:
-                g.setPen(QColor("#f0b050"))
-                g.drawText(QRectF(x0 + 3, ym, x1 - x0 - 4, 14), Qt.AlignLeft,
-                           f"Lücke {(bis - von) / fps:.1f} s" + (" (geschätzt)" if methode == "geschätzt" else ""))
-        for f, luecke, methode in p.master_uebergaenge():
-            x = self._x(f)
-            if KOPF <= x <= b and luecke <= 0.5 / fps:
-                g.setPen(QPen(QColor("#f0b050"), 1, Qt.DotLine))
-                g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
+        for von, bis, methode, luecke in self._pultton_uebergaenge():
+            if luecke:
+                self._balken(g, von, bis, ym, MASTER - 1, QBrush(QColor("#d08a20"), Qt.BDiagPattern))
+                x0, x1 = max(KOPF, self._x(von)), min(b, self._x(bis))
+                if x1 - x0 > 50:
+                    g.setPen(QColor("#f0b050"))
+                    g.drawText(QRectF(x0 + 3, ym, x1 - x0 - 4, 14), Qt.AlignLeft,
+                               f"Lücke {(bis - von) / fps:.1f} s" + (" (geschätzt)" if methode == "geschätzt" else ""))
+            else:
+                x = self._x(von)
+                if KOPF <= x <= b:
+                    g.setPen(QPen(QColor("#f0b050"), 1, Qt.DotLine))
+                    g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
         if self.ausrichten:
             self._clips_zeichnen(g, p.master.teile, ym + 1, MASTER - 3, "Master" in self.entsperrt, fuellen=False)
-            if self.clip_env:
+            if self.clip_env and hasattr(self.clip_env[0], "frames"):
+                # nur Kameraton über den Pultton legen – ein Pultton-Clip zeigt seine Welle ja schon selbst
                 self._clip_welle(g, ym, MASTER - 2)
         for spur, von, bis, frei, text in self.geister + ([self._ablage_geist()] if self._ablage else []):
             y0, h0 = (ym + 1, MASTER - 3) if spur is None else (SPUREN_Y + spur * SPUR + 2, SPUR - 5)
@@ -639,9 +649,13 @@ class Zeitleiste(QWidget):
         fps = float(self.p.fps)
         spalten = np.arange(KOPF, self.width())
         frames = self.achse.zu_master_feld(self.links + (spalten - KOPF) / self.ppf)
-        idx = ((frames - mb[0]) / fps * 100).astype(np.int64)
+        if hasattr(teil, "frames"):
+            idx = ((frames - mb[0]) / fps * 100).astype(np.int64)
+        else:                                  # Pultton: Hüllkurve der ganzen Datei
+            sek = teil.beginn + (frames - self._zieh_start(teil)) / fps * self.p.master.tempo
+            idx = (sek * 100).astype(np.int64)
         breite = max(1, int(np.ceil(100 / fps / self.ppf)))
-        gueltig = (idx >= 0) & (idx < len(env))
+        gueltig = (idx >= 0) & (idx < len(env)) & (frames >= mb[0]) & (frames < mb[1])
         if not gueltig.any():
             return
         norm = env.max() + 1e-9
@@ -681,6 +695,59 @@ class Zeitleiste(QWidget):
         g.fillRect(QRectF(x, y, 20, 20), QColor("#8a6a10" if warn else "#4a4a4a" if an else "#2a2a2a"))
         g.setPen(QColor("#fff" if an else "#777"))
         g.drawText(QRectF(x, y, 20, 20), Qt.AlignCenter, text)
+
+    def _pultton_uebergaenge(self):
+        """Lücken und Stöße zwischen den Pultton-Clips an ihrer aktuellen (auch
+        Zieh-)Lage, ab 0: [(von, bis, methode, lücke?)] in Frames."""
+        bereiche = sorted((mb, t) for t in self.p.master.teile if (mb := self._clip_bereich(t)))
+        aus, vorher = [], 0
+        for (von, bis), t in bereiche:
+            if von > vorher:
+                aus.append((vorher, von, t.messung.get("methode", ""), True))
+            elif von == vorher and vorher > 0:
+                aus.append((von, von, "", False))
+            vorher = max(vorher, bis)
+        return aus
+
+    def _zieh_start(self, teil):
+        """Start (Frames) eines Clips, an dem sein Inhalt gerade liegt – beim
+        Verschieben die Zieh-Lage, beim Kürzen bleibt der Inhalt, wo er ist."""
+        if self._ziehen and self._ziehen[0] == "clipzug" and self._ziehen[1] is teil:
+            return self._ziehen[4]
+        return teil.versatz * float(self.p.fps)
+
+    def _welle_teile(self, g, y, h):
+        """Pultton-Wellenform je Clip aus der Hüllkurve seiner Datei."""
+        fps = float(self.p.fps)
+        tempo = self.p.master.tempo
+        teile = [t for t in self.p.master.teile if t.versatz is not None]
+        envs = {t.datei: self.teil_envs.get(t.datei) for t in teile}
+        norm = max([e.max() for e in envs.values() if e is not None and len(e)] + [1e-9])
+        spalten = np.arange(KOPF, self.width())
+        achse = self.links + (spalten - KOPF) / self.ppf
+        frames = self.achse.zu_master_feld(achse)
+        breite = max(1, int(np.ceil(100 / fps / self.ppf * tempo)))
+        mitte = y + h / 2
+        for t in teile:
+            mb = self._clip_bereich(t)
+            env = envs[t.datei]
+            if not mb:
+                continue
+            if env is None:
+                self.env_anfordern(t)
+                x0, x1 = max(KOPF, self._x(mb[0])), min(self.width(), self._x(mb[1]))
+                if x1 - x0 > 120:
+                    g.setPen(QColor("#7aa"))
+                    g.drawText(QRectF(x0 + 4, y, x1 - x0 - 8, h), Qt.AlignCenter, "Wellenform wird berechnet …")
+                continue
+            sek = t.beginn + (frames - self._zieh_start(t)) / fps * tempo
+            idx = (sek * 100).astype(np.int64)
+            gueltig = (frames >= mb[0]) & (frames < mb[1]) & (idx >= 0) & (idx < len(env)) & \
+                (achse < self.achse.laenge)
+            g.setPen(QColor("#5fb0b0"))
+            for j in np.nonzero(gueltig)[0]:
+                a = np.sqrt(env[idx[j]: idx[j] + breite].max() / norm) * h / 2
+                g.drawLine(QPointF(spalten[j], mitte - a), QPointF(spalten[j], mitte + a))
 
     def _welle(self, g, y, h):
         """Hüllkurve (100 Hz) pro Pixelspalte als Maximum."""

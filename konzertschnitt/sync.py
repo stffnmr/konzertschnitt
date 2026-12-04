@@ -523,7 +523,9 @@ def teil_huellkurve(projekt, teil):
     """Hüllkurve (100 Hz) eines Kamera- oder Pultton-Teils, zwischengespeichert –
     für die Wellenform beim Ausrichten von Hand. None ohne Ton."""
     import hashlib
-    schluessel = hashlib.sha1(f"{teil.datei}|{getattr(teil, 'beginn', 0)}|{getattr(teil, 'frames', 0)}|"
+    # Pultton-Teile: immer die ganze Datei (gekürzt wird beim Zeichnen)
+    beginn = getattr(teil, "beginn", 0) if hasattr(teil, "frames") else "ganz"
+    schluessel = hashlib.sha1(f"{teil.datei}|{beginn}|{getattr(teil, 'frames', 0)}|"
                               f"{teil.dateigroesse}".encode()).hexdigest()[:16]
     pfad = cache_ordner(projekt) / f"clip_{schluessel}.npy"
     if pfad.exists():

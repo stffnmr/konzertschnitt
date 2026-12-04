@@ -699,3 +699,37 @@ def test_ausrichten_pultton_teilen_entfernen_ersetzen(fenster, material, tmp_pat
     f.rueckgaengig()
     f.rueckgaengig()                                   # Ersetzen und Import zurück
     assert [x.datei for x in f.p.master.teile] == [m.datei]
+
+
+def test_ausrichten_pultton_welle_wandert_mit(sichtbar):
+    """Kein Geist: Wellenform und Lücke folgen dem verschobenen Pultton-Clip sofort."""
+    from PySide6.QtGui import QColor
+
+    from konzertschnitt import sync
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    m = f.p.master.teile[0]
+    z.teil_envs[m.datei] = sync.teil_huellkurve(f.p, m)
+    f.ausrichten_setzen(True)
+    f._sperre("Master")
+    z.zentrieren(150, 2.0)
+    f._clip_verschoben(m, 200)                          # Pultton 8 s nach hinten
+    assert z._pultton_uebergaenge()[0][:2] == (0, 200)  # Lücke vorn, sofort
+    assert f.p.master_veraltet
+    QtWidgets.QApplication.processEvents()
+    bild = z.grab().toImage()
+    ym = zl.SPUREN_Y + len(f.p.kameras) * zl.SPUR          # Oberkante der Pultton-Spur
+
+    def welle(x0, x1):
+        return sum(1 for x in range(int(x0), int(x1)) for y in range(ym, ym + zl.MASTER)
+                   if QColor(bild.pixel(x, y)).name() == "#5fb0b0")
+    assert welle(max(zl.KOPF, z._x(5)), z._x(195)) == 0     # alte Lage: keine Welle mehr
+    assert welle(z._x(205), z._x(295)) > 50                 # neue Lage: Welle da
+    # beim Ziehen (noch nicht losgelassen) folgen Lücke und Welle schon der Maus
+    ymitte = ym + zl.MASTER / 2
+    _maus(z, "druck", z._x(400), ymitte)
+    _maus(z, "zug", z._x(400) + 50 * z.ppf, ymitte)
+    assert z._pultton_uebergaenge()[0][:2] == (0, 250)
+    _maus(z, "los", z._x(400) + 50 * z.ppf, ymitte)
+    assert round(m.versatz * 25) == 250
