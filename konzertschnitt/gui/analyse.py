@@ -7,10 +7,10 @@ Hauptzeitleiste (Anfasser ziehen, C setzt, Entf löscht, ←/→ bildweise).
 import threading
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QToolButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import sync
 from .player import Player
@@ -143,17 +143,49 @@ class ClipAnsicht(QDialog):
         self.resize(1200, 760)
         v = QVBoxLayout(self)
         self.player = Player()
+        self.player.setFocusPolicy(Qt.NoFocus)
         v.addWidget(self.player, 1)
+        # Abspielleiste – die Knöpfe nehmen nie den Fokus, damit Leertaste/Pfeile beim Dialog ankommen
+        h = QHBoxLayout()
+        self.knoepfe = {}
+        for name, text, tipp, slot in (
+                ("anfang", "⏮", "Zum Clipanfang (Pos1)", lambda: self.springen(0)),
+                ("zurueck", "◀◀", "1 s zurück (Alt+←)", lambda: self._schritt(-round(self.fps))),
+                ("bild_zurueck", "◀|", "Ein Bild zurück (←)", lambda: self._schritt(-1)),
+                ("play", "▶", "Abspielen/Pause (Leertaste)", self.abspielen_umschalten),
+                ("bild_vor", "|▶", "Ein Bild vor (→)", lambda: self._schritt(1)),
+                ("vor", "▶▶", "1 s vor (Alt+→)", lambda: self._schritt(round(self.fps))),
+                ("ende", "⏭", "Zum Clipende (Ende)", lambda: self.springen(self.teil.frames - 1))):
+            k = QToolButton()
+            k.setText(text)
+            k.setToolTip(tipp)
+            k.setFocusPolicy(Qt.NoFocus)
+            k.setMinimumWidth(44 if name == "play" else 34)
+            k.clicked.connect(slot)
+            h.addWidget(k)
+            self.knoepfe[name] = k
+        self.zeit = QLabel()
+        self.zeit.setFont(QFont("DejaVu Sans Mono", 12, QFont.Bold))
+        h.addSpacing(8)
+        h.addWidget(self.zeit)
+        h.addStretch()
+        v.addLayout(h)
         self.leiste = ClipLeiste(self)
         v.addWidget(self.leiste)
-        hilfe = QLabel("Klick: Stelle · Anfasser ziehen oder anklicken, dann ←/→ · C: Schnitt hier · "
-                       "Entf: Schnitt weg · Leertaste: Abspielen · Strg+Mausrad: Zoom")
+        hilfe = QLabel("Leertaste: Abspielen/Pause · ←/→: 1 Bild (Umschalt 5, Alt 1 s) · Pos1/Ende · Klick: Stelle · "
+                       "Anfasser ziehen oder anklicken, dann ←/→ · C: Schnitt hier · Entf: Schnitt weg · "
+                       "Strg+Mausrad: Zoom")
+        hilfe.setWordWrap(True)
         hilfe.setStyleSheet("color: #999;")
         v.addWidget(hilfe)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Schnitte übernehmen")
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         for knopf in bb.buttons():
             knopf.setFocusPolicy(Qt.NoFocus)          # Leertaste spielt, statt einen Knopf zu drücken
+            knopf.setAutoDefault(False)               # sonst holt sich Qt den Fokus doch für den Standardknopf
+            knopf.setDefault(False)
+        self.setFocusPolicy(Qt.StrongFocus)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -162,6 +194,7 @@ class ClipAnsicht(QDialog):
         self.fps = float(projekt.fps)
         self.player.laden(projekt.datei(teil.datei), self.fps, [teil.name], start=teil.beginn)
         self.player.ansicht(0, True, titel=teil.name)
+        self._anzeigen()
         self.startTimer(40)
         threading.Thread(target=self._welle, daemon=True).start()
 
@@ -176,25 +209,51 @@ class ClipAnsicht(QDialog):
         self.leiste.position = frame
         self.leiste.update()
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self.setFocus)           # Tasten gehören dem Dialog, nicht einem Knopf
+
+    def abspielen_umschalten(self):
+        if not self.player.spielt and self.leiste.position >= self.teil.frames - 1:
+            self.springen(0)                          # am Ende: von vorn
+        self.player.abspielen_umschalten()
+        self._anzeigen()
+
+    def _schritt(self, n):
+        self.player.pause()
+        self.springen(self.leiste.position + n)
+        self._anzeigen()
+
+    def _anzeigen(self):
+        self.knoepfe["play"].setText("⏸" if self.player.spielt else "▶")
+        self.zeit.setText(f"{zeitcode(self.leiste.position, self.fps)} / {zeitcode(self.teil.frames, self.fps)}")
+
     def timerEvent(self, e):
         if self.player.spielt:
             self.leiste.position = self.player.frame() - self.teil.beginn
+            if self.leiste.position >= self.teil.frames - 1:   # Teil-Clip: am Clipende anhalten
+                self.player.pause()
+                self.leiste.position = self.teil.frames - 1
             self.leiste.zeigen(self.leiste.position)
             self.leiste.update()
+        self._anzeigen()
 
     def keyPressEvent(self, e):
         l = self.leiste
         k = e.key()
         if k == Qt.Key_Space:
-            self.player.abspielen_umschalten()
+            self.abspielen_umschalten()
+        elif k == Qt.Key_Home:
+            self._schritt(-l.position)
+        elif k == Qt.Key_End:
+            self._schritt(self.teil.frames - 1 - l.position)
         elif k in (Qt.Key_Left, Qt.Key_Right):
             n = (1 if k == Qt.Key_Right else -1) * (5 if e.modifiers() & Qt.ShiftModifier else
                                                     round(self.fps) if e.modifiers() & Qt.AltModifier else 1)
             if l.aktiv is not None:
                 l.schnitt_ruecken(n)
             else:
-                self.player.pause()
-                self.springen(l.position + n)
+                self._schritt(n)
         elif k == Qt.Key_C:
             if 0 < l.position < self.teil.frames and l.position not in self.schnitte:
                 self.schnitte.append(l.position)

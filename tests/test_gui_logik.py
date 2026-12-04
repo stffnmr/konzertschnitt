@@ -733,3 +733,65 @@ def test_ausrichten_pultton_welle_wandert_mit(sichtbar):
     assert z._pultton_uebergaenge()[0][:2] == (0, 250)
     _maus(z, "los", z._x(400) + 50 * z.ppf, ymitte)
     assert round(m.versatz * 25) == 250
+
+
+def test_clip_ansicht_abspielen_mit_tasten_und_knopf(fenster, monkeypatch):
+    """Leertaste/Pfeile landen beim Dialog (nicht auf „Schnitte übernehmen“), Play-Knopf spielt."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from konzertschnitt.gui import analyse
+
+    class Video(QWidget):
+        def __init__(self, *a, **k):
+            super().__init__()
+            self.pos, self._spielt = 0, False
+
+        def laden(self, quelle, fps, namen, start=0, lavfi=None):
+            self.pos = start
+
+        def ansicht(self, *a, **k):
+            pass
+
+        def springen(self, f):
+            self.pos = f
+
+        def frame(self):
+            return self.pos
+
+        def abspielen_umschalten(self):
+            self._spielt = not self._spielt
+
+        def pause(self):
+            self._spielt = False
+
+        @property
+        def spielt(self):
+            return self._spielt
+
+        def schliessen(self):
+            pass
+    monkeypatch.setattr(analyse, "Player", Video)
+    monkeypatch.setattr(analyse.sync, "teil_huellkurve", lambda p, t: None)
+    t = fenster.p.kamera("Hand").teile[0]
+    d = analyse.ClipAnsicht(fenster.p, t, [500])
+    d.show()
+    for _ in range(5):
+        QApplication.processEvents()
+
+    def taste(k, m=Qt.NoModifier):
+        QTest.keyClick(QApplication.focusWidget() or d, k, m)
+    assert QApplication.focusWidget() is d
+    taste(Qt.Key_Space)
+    assert d.player.spielt and d.isVisible() and d.knoepfe["play"].text() == "⏸"
+    taste(Qt.Key_Space)
+    assert not d.player.spielt
+    taste(Qt.Key_Right)
+    taste(Qt.Key_Right, Qt.ShiftModifier)
+    assert d.leiste.position == 6
+    taste(Qt.Key_Left)
+    assert d.leiste.position == 5
+    d.knoepfe["play"].click()
+    assert d.player.spielt and d.isVisible()
+    d.reject()
