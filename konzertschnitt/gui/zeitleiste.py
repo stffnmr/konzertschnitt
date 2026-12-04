@@ -17,8 +17,11 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
 * Material ausrichten (eigener Modus): Schlösser in den Spurköpfen; in einer
   entsperrten Spur lassen sich Clips verschieben – nie über einen Nachbarn,
-  vor den Anfang nur durch Verschieben des ganzen Projekts. Clips aus dem
-  Korb werden in ihre Spur gezogen. Vorschläge erscheinen gestrichelt.
+  vor den Anfang nur durch Verschieben des ganzen Projekts. Am Clip-Rand
+  (Doppelpfeil) kürzen/verlängern, das Bild bleibt dabei synchron. Clips
+  rasten an 0, am Abspielkopf und an Nachbarn ein. Rechtsklick: teilen,
+  in den Korb, entfernen, ersetzen. Clips aus dem Korb werden in ihre Spur
+  gezogen. Vorschläge erscheinen gestrichelt.
 * Abspielkopf: nur Klick/Ziehen im Zeitlineal. Ein Klick in eine Spur wählt nur.
 * Mauslinie: eine feine Linie folgt der Maus bildgenau, Zeit oben im Lineal.
 * Umschalt+Ziehen → Bereich markieren
@@ -47,6 +50,8 @@ MARKER = 22
 WIEDER_Y = LINEAL + GRIFF
 SPUREN_Y = WIEDER_Y + WIEDER + LUFT
 FANG = 6             # Pixel, in denen eine Schnittlinie greifbar ist
+RAND = 7             # Pixel, in denen ein Clip-Rand (Kürzen/Verlängern) greifbar ist
+RAST = 8             # Pixel, in denen ein Clip an 0, Abspielkopf oder Nachbarn einrastet
 GRIFF_B = 18         # Breite eines Anfassers
 PPF_MAX = 40.0       # stärkster Zoom: Pixel pro Bild
 PPF_TRIM = 16.0      # Zoom beim Schnitte-Bearbeiten: einzelne Bilder sichtbar
@@ -148,6 +153,8 @@ class Zeitleiste(QWidget):
     clipGewaehlt = Signal(object)            # Material ausrichten: Clip angeklickt
     clipVerschoben = Signal(object, int)     # (Teil, neuer Start in Frames)
     clipAbgelegt = Signal(object, int)       # aus dem Korb abgelegt (Teil, Start)
+    clipGetrimmt = Signal(object, str, int)  # (Teil, "anfang"/"ende", neuer Rand in Frames)
+    clipAktion = Signal(object, str)         # Kontextmenü: (Teil, "teilen"/"korb"/"entfernen"/"ersetzen")
     sperreUmschalten = Signal(str)           # Kameraname oder "Master"
     ansichtGeaendert = Signal()              # Zoom oder Verschiebung (für Regler/Bildlaufleiste)
 
@@ -589,6 +596,9 @@ class Zeitleiste(QWidget):
 
     def _clip_bereich(self, teil):
         """(von, bis) eines platzierten Clips in Frames – beim Ziehen die Vorschau-Lage."""
+        if self._ziehen and self._ziehen[0] == "trimzug" and self._ziehen[1] is teil:
+            _, _, seite, _, _, rand, _, (v, n) = self._ziehen
+            return (rand, v + n) if seite == "anfang" else (v, rand)
         if self._ziehen and self._ziehen[0] == "clipzug" and self._ziehen[1] is teil:
             v = self._ziehen[4]
         elif teil.versatz is None:
@@ -712,10 +722,16 @@ class Zeitleiste(QWidget):
         if self._ziehen and self._ziehen[0] == "clip":
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if self._ziehen and self._ziehen[0] == "trimzug":
+            self.setCursor(Qt.SizeHorCursor)
+            return
         if pos is not None and self.ausrichten and pos.x() >= KOPF:
             art, i = self._zeile(pos.y())
             if art in ("kamera", "master"):
                 schluessel = "Master" if art == "master" else self.p.kameras[i].name
+                if schluessel in self.entsperrt and self._rand_bei(art, i, pos.x()) is not None:
+                    self.setCursor(Qt.SizeHorCursor)
+                    return
                 if schluessel in self.entsperrt and self._clip_bei(art, i, self._frame(pos.x())) is not None:
                     self.setCursor(Qt.OpenHandCursor)
                     return
@@ -727,7 +743,7 @@ class Zeitleiste(QWidget):
 
     def abbrechen(self):
         """Esc: laufendes Ziehen abbrechen. True, wenn es etwas abzubrechen gab."""
-        if self._ziehen and self._ziehen[0] in ("clipzug", "clip", "auswahl"):
+        if self._ziehen and self._ziehen[0] in ("clipzug", "clip", "auswahl", "trimzug"):
             if self._ziehen[0] == "auswahl":
                 self.auswahl = None
             self._ziehen = None
@@ -745,6 +761,43 @@ class Zeitleiste(QWidget):
                 return t
         return None
 
+    def _spur_teile(self, art, i):
+        return self.p.master.teile if art == "master" else self.p.kameras[i].teile
+
+    def _rand_bei(self, art, i, x):
+        """(Teil, "anfang"/"ende") für einen Clip-Rand unter der Maus – der nähere gewinnt."""
+        beste = None
+        for t in self._spur_teile(art, i):
+            mb = self._clip_bereich(t)
+            if not mb:
+                continue
+            for seite, f in (("anfang", mb[0]), ("ende", mb[1])):
+                d = abs(self._x(f) - x)
+                # bei sehr kurzen Clips nicht beide Ränder gleichzeitig greifbar machen
+                if d <= min(RAND, max(2.0, (self._x(mb[1]) - self._x(mb[0])) / 3)) and (beste is None or d < beste[0]):
+                    beste = (d, t, seite)
+        return beste[1:] if beste else None
+
+    def _rastpunkte(self, teil):
+        """0, Abspielkopf und die Ränder der anderen Clips derselben Spur."""
+        punkte = [0, self.position]
+        try:
+            for von, bis in self.p._nachbarn(teil):
+                punkte += [von, bis]
+        except KeyError:
+            pass
+        return punkte
+
+    def _einrasten(self, frame, teil, laenge=None):
+        """Frame (Clip-Anfang; mit ``laenge`` auch das Ende) an nahe Rastpunkte ziehen."""
+        beste = None
+        for p in self._rastpunkte(teil):
+            for kante, ziel in ((frame, p),) + (((frame + laenge, p),) if laenge else ()):
+                d = abs(self._x(kante) - self._x(ziel))
+                if d <= RAST and (beste is None or d < beste[0]):
+                    beste = (d, frame + ziel - kante)
+        return beste[1] if beste else frame
+
     def _ablage_ziel(self, e):
         """(Teil, Spur, Start) für ein Ziehen aus dem Korb; Spur False = falsche Spur."""
         teil, spur = self.teil_finden(int(bytes(e.mimeData().data(MIME)).decode()))
@@ -753,7 +806,8 @@ class Zeitleiste(QWidget):
         pos = e.position()
         art, i = self._zeile(pos.y())
         passt = (art == "master" and spur is None) or (art == "kamera" and i == spur)
-        return teil, (spur if passt else False), self._frame(pos.x())
+        n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer * float(self.p.fps)))
+        return teil, (spur if passt else False), self._einrasten(self._frame(pos.x()), teil, n)
 
     def dragEnterEvent(self, e):
         if self.p and self.ausrichten and e.mimeData().hasFormat(MIME):
@@ -801,6 +855,21 @@ class Zeitleiste(QWidget):
             self.schnittKlick.emit()
             return
         if self.ausrichten and art in ("kamera", "master"):
+            schluessel = "Master" if art == "master" else self.p.kameras[i].name
+            rand = self._rand_bei(art, i, x) if schluessel in self.entsperrt else None
+            if rand is not None:
+                teil, seite = rand
+                self.gewaehlter_clip = teil
+                self.clipGewaehlt.emit(teil)
+                v = round(teil.versatz * self.p.fps)
+                n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer / self.p.master.tempo
+                                                                          * float(self.p.fps)))
+                start = v if seite == "anfang" else v + n
+                grenzen = self.p.trim_grenzen(teil, seite)
+                self._ziehen = ("trimzug", teil, seite, x, start, start, grenzen, (v, n))
+                self._cursor(None)
+                self.update()
+                return
             teil = self._clip_bei(art, i, frame)
             if teil is not None:
                 self.gewaehlter_clip = teil
@@ -847,11 +916,23 @@ class Zeitleiste(QWidget):
             _, x0, links0 = self._ziehen
             self._links_setzen(links0 - (x - x0) / self.ppf)
             return
+        if self._ziehen[0] == "trimzug":
+            _, teil, seite, x0, start, _, (lo, hi), lage = self._ziehen
+            if abs(x - x0) < 3:
+                rand = start
+            else:
+                rand = self._einrasten(start + int(round((x - x0) / self.ppf)), teil)
+            rand = max(lo, min(hi, rand))
+            self._ziehen = ("trimzug", teil, seite, x0, start, rand, (lo, hi), lage)
+            self.update()
+            return
         if self._ziehen[0] == "clipzug":
             _, teil, x0, (links, rechts), _, v0 = self._ziehen
             if abs(x - x0) < 4 and self._ziehen[4] == v0:      # Totzone: Zittern beim Anklicken verschiebt nichts
                 return
-            v = v0 + int(round((x - x0) / self.ppf))
+            n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer / self.p.master.tempo
+                                                                      * float(self.p.fps)))
+            v = self._einrasten(v0 + int(round((x - x0) / self.ppf)), teil, n)
             if links is not None:
                 v = max(v, links)           # nie über den Nachbarn
             if rechts is not None:
@@ -902,6 +983,10 @@ class Zeitleiste(QWidget):
             _, teil, _, _, v, v0 = z
             if v != v0:
                 self.clipVerschoben.emit(teil, v)
+        if z and z[0] == "trimzug":
+            _, teil, seite, _, start, rand, _, _ = z
+            if rand != start:
+                self.clipGetrimmt.emit(teil, seite, rand)
         if z and z[0] == "auswahl" and self.auswahl[0] == self.auswahl[1]:
             self.auswahl = None
         if z and z[0] == "clip":
@@ -967,6 +1052,18 @@ class Zeitleiste(QWidget):
 
     def _kontextmenue(self, e, art, i, frame):
         menue = QMenu(self)
+        if self.ausrichten and art in ("kamera", "master"):
+            teil = self._clip_bei(art, i, frame)
+            if teil is not None:
+                self.gewaehlter_clip = teil
+                self.clipGewaehlt.emit(teil)
+                self.update()
+                for text, was in (("Am Abspielkopf teilen\tS", "teilen"), ("Zurück in den Korb\tEntf", "korb"),
+                                  ("Aus dem Projekt entfernen\tUmschalt+Entf", "entfernen"),
+                                  ("Durch andere Datei ersetzen …", "ersetzen")):
+                    menue.addAction(text, lambda w=was: self.clipAktion.emit(teil, w))
+                menue.exec(e.globalPosition().toPoint())
+                return
         if art == "marker" and (m := self._marker_bei(e.position().x())) is not None:
             menue.addAction(f"„{m.titel}“ umbenennen …", lambda: self._marker_umbenennen(m))
             menue.addAction("An den Abspielkopf verschieben", lambda: self._marker_aendern(m, "hier"))

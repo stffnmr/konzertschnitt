@@ -640,3 +640,62 @@ def test_hilfe_und_knopfzustand(fenster):
     assert f.a_passend.isEnabled() and not f.a_zurueck_korb.isEnabled()
     f.ausrichten_setzen(True)
     assert f.a_zurueck_korb.isEnabled()
+
+
+def test_ausrichten_clip_rand_ziehen(sichtbar):
+    """Doppelpfeil am Clip-Rand: kürzen/verlängern, Bild bleibt synchron."""
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    h1 = f.p.kamera("Hand").teile[0]
+    v1, n1 = round(h1.versatz * 25), h1.frames
+    f.ausrichten_setzen(True)
+    f._sperre("Hand")
+    z.zentrieren(v1 + 20, 4.0)
+    y = zl.SPUREN_Y + zl.SPUR / 2
+    assert z._rand_bei("kamera", 0, z._x(v1) + 2) == (h1, "anfang")
+    _maus(z, "druck", z._x(v1) + 2, y)
+    _maus(z, "zug", z._x(v1 + 20), y)
+    _maus(z, "los", z._x(v1 + 20), y)
+    assert (h1.beginn, h1.frames, round(h1.versatz * 25)) == (20, n1 - 20, v1 + 20)
+    assert "gekürzt" in f.korb.protokoll.toPlainText()
+    _maus(z, "druck", z._x(v1 + 20) + 1, y)            # zurück und darüber hinaus → Dateianfang
+    _maus(z, "zug", z._x(v1 - 30), y)
+    _maus(z, "los", z._x(v1 - 30), y)
+    assert (h1.beginn, h1.frames, round(h1.versatz * 25)) == (0, n1, v1)
+    f.rueckgaengig()                                   # Rückgängig stellt eine Kopie her
+    assert f.p.kamera("Hand").teile[0].beginn == 20
+
+
+def test_ausrichten_pultton_teilen_entfernen_ersetzen(fenster, material, tmp_path, monkeypatch):
+    import shutil
+
+    from konzertschnitt.gui import hauptfenster
+    f = fenster
+    m = f.p.master.teile[0]
+    f.zeitleiste.gewaehlter_clip = m
+    f.clip_teilen()                                    # ohne Modus: nur Hinweis
+    assert len(f.p.master.teile) == 1
+    f.ausrichten_setzen(True)
+    f.zeitleiste.gewaehlter_clip = m
+    f.clip_teilen()                                    # Spur gesperrt: nur Hinweis
+    assert len(f.p.master.teile) == 1
+    f._sperre("Master")
+    f.zeitleiste.position = 1000
+    f.clip_teilen(m)
+    a, b = f.p.master.teile
+    assert a is m and b.versatz == pytest.approx(40.0)
+    f.clip_entfernen(b)
+    assert f.p.master.teile == [m] and m.dauer == pytest.approx(40.0)
+    neu = tmp_path / "Pultton repariert.wav"
+    shutil.copy(material[0] / "Mischpult.wav", neu)
+    monkeypatch.setattr(hauptfenster.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(neu), "")))
+    f.clip_ersetzen(m)
+    _warten(f)
+    assert len(f.p.master.teile) == 1
+    t = f.p.master.teile[0]
+    assert f.p.datei(t.datei) == neu.resolve() and t.versatz == 0.0 and t.messung["methode"] == "bezug"
+    assert f.p.master_einfach() and f.p.datei(f.p.master.datei) == neu.resolve()
+    f.rueckgaengig()
+    f.rueckgaengig()                                   # Ersetzen und Import zurück
+    assert [x.datei for x in f.p.master.teile] == [m.datei]

@@ -21,6 +21,7 @@ nie vor 0. Die Zeitachse reicht bis zum Ende des längsten Materials.
 """
 
 import bisect
+import copy
 import json
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
@@ -29,7 +30,8 @@ from pathlib import Path
 from . import medien
 
 GLEICH = object()                # schneiden(): Kamera nicht ändern
-FORMAT_VERSION = 4              # 2: leere Abschnitte, 3: Pultton in Teilen, 4: Korb, Teil-Clips (beginn)
+FORMAT_VERSION = 5              # 2: leere Abschnitte, 3: Pultton in Teilen, 4: Korb, Teil-Clips (beginn),
+                                # 5: Pultton-Teile kürzbar (beginn/datei_dauer), Kamera-Dateilänge (gesamt)
 
 
 @dataclass
@@ -43,7 +45,8 @@ class Teil:
     versatz: float | None = None     # Master-Zeit (s) des ersten Bildes; None = liegt im Korb
     sync: dict = field(default_factory=dict)   # wie die Lage zustande kam
     quelle: str = ""                 # Originaldatei, falls umverpackt (erkennt doppelten Import)
-    beginn: int = 0                  # erstes Bild in der Datei (Teil-Clip nach „Abschnitte erkennen“)
+    beginn: int = 0                  # erstes Bild in der Datei (Teil-Clip, gekürzt oder geteilt)
+    gesamt: int = 0                  # Bilder der ganzen Datei (Grenze beim Verlängern; 0 = noch nicht ermittelt)
 
     @property
     def name(self):
@@ -73,11 +76,17 @@ class MasterTeil:
     """Eine Datei des Pulttons. Mehrere Teile werden zu einer Datei verschmolzen
     (``Master.datei``); ``versatz`` ist die Lage im verschmolzenen Ton."""
     datei: str
-    dauer: float
+    dauer: float                     # benutzte Länge (s, Dateizeit) – kürzer als die Datei, wenn gekürzt
     abtastrate: int = 48000
     dateigroesse: int = 0
-    versatz: float | None = None     # Master-Zeit (s) der ersten Probe; None = noch nicht angeordnet
+    versatz: float | None = None     # Master-Zeit (s) der ersten benutzten Probe; None = noch nicht angeordnet
     messung: dict = field(default_factory=dict)   # wie die Lage bestimmt wurde
+    beginn: float = 0.0              # erste benutzte Stelle in der Datei (s) – gekürzt oder geteilt
+    datei_dauer: float = 0.0         # Länge der ganzen Datei (s); 0 = wie ``dauer`` (ältere Projekte)
+
+    @property
+    def getrimmt(self):
+        return bool(self.beginn) or (self.datei_dauer and abs(self.datei_dauer - self.dauer) > 1e-6)
 
 
 @dataclass
@@ -183,7 +192,7 @@ class Projekt:
             m = medien.untersuchen(pfad)
             if not m.hat_audio:
                 raise ValueError(f"{d}: keine Tonspur")
-            mt = MasterTeil(datei=_relativ(pfad, basis), dauer=m.dauer,
+            mt = MasterTeil(datei=_relativ(pfad, basis), dauer=m.dauer, datei_dauer=m.dauer,
                             abtastrate=m.abtastrate, dateigroesse=m.dateigroesse)
             self.master.teile.append(mt)
             bekannt.add(pfad)
@@ -224,7 +233,8 @@ class Projekt:
                             f"{self.breite}×{self.hoehe} aus – ggf. in den Projekteinstellungen umstellen")
                 t = Teil(datei=_relativ(d, basis), frames=info.frames, dauer=info.dauer,
                          video_start=info.video_start or 0.0, audio_start=info.audio_start,
-                         dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else "")
+                         dateigroesse=info.dateigroesse, quelle=_relativ(quelle, basis) if d != quelle else "",
+                         gesamt=info.frames)
                 kam.teile.append(t)
                 bekannt.add(quelle)
                 neu.append((name, t))
@@ -320,6 +330,139 @@ class Projekt:
             self.master_aktualisieren()
         return vorn
 
+    # ---------- Clips bearbeiten (Material ausrichten) ----------
+
+    def _lage(self, teil):
+        """(Start, Länge) eines platzierten Clips in Frames."""
+        return round(teil.versatz * self.fps), _laenge(teil, self.fps, self.master.tempo)
+
+    def _beginn_frames(self, teil):
+        """Wie viele Projekt-Frames der Clip in seiner Datei hinter deren Anfang beginnt."""
+        return teil.beginn if isinstance(teil, Teil) else int(round(teil.beginn / self.master.tempo * self.fps))
+
+    def datei_frames(self, teil):
+        """Länge der ganzen Datei in Projekt-Frames – weiter lässt sich ein Clip nicht verlängern."""
+        if isinstance(teil, Teil):
+            if not teil.gesamt:
+                # ältere Projekte: schnelle Schätzung (ganze Datei durchzählen dauert bei HD zu lange)
+                teil.gesamt = max(teil.beginn + teil.frames, medien.untersuchen(self.datei(teil.datei)).frames)
+            return teil.gesamt
+        dauer = teil.datei_dauer or (teil.beginn + teil.dauer)
+        return int(round(dauer / self.master.tempo * self.fps))
+
+    def trim_grenzen(self, teil, seite):
+        """Erlaubter Bereich (min, max) für den Anfang bzw. das Ende eines Clips
+        in Master-Frames: nicht über die Datei hinaus, nicht über einen Nachbarn,
+        mindestens ein Bild lang. Pultton-Teile beginnen nie vor 0."""
+        v, n = self._lage(teil)
+        dateianfang = v - self._beginn_frames(teil)
+        nachbarn = self._nachbarn(teil)
+        if seite == "anfang":
+            lo = max([dateianfang] + [bis for von, bis in nachbarn if bis <= v])
+            if isinstance(teil, MasterTeil):
+                lo = max(lo, 0)
+            return min(lo, v), v + n - 1
+        hi = min([dateianfang + self.datei_frames(teil)] + [von for von, bis in nachbarn if von >= v + n])
+        return v + 1, max(hi, v + n)
+
+    def trimmen(self, teil, seite, rand):
+        """Anfang oder Ende eines platzierten Clips auf Master-Frame ``rand``
+        legen (begrenzt). Das Bild bleibt dabei synchron: Der Clip zeigt an jeder
+        Stelle dasselbe wie vorher, nur kürzer oder länger. Gibt die Änderung
+        in Frames zurück."""
+        lo, hi = self.trim_grenzen(teil, seite)
+        rand = max(lo, min(hi, int(rand)))
+        v, n = self._lage(teil)
+        tempo = self.master.tempo
+        if seite == "anfang":
+            d = rand - v
+            if d:
+                s = float(Fraction(d) / self.fps)
+                if isinstance(teil, Teil):
+                    teil.beginn += d
+                    teil.frames -= d
+                else:
+                    teil.beginn = max(0.0, teil.beginn + s * tempo)
+                    teil.dauer -= s * tempo
+                teil.versatz = float(teil.versatz + s)
+        else:
+            d = rand - (v + n)
+            if d:
+                if isinstance(teil, Teil):
+                    teil.frames += d
+                else:
+                    teil.dauer += float(Fraction(d) / self.fps) * tempo
+                    if teil.datei_dauer:
+                        teil.dauer = min(teil.dauer, teil.datei_dauer - teil.beginn)
+        if d and isinstance(teil, MasterTeil):
+            self.master_aktualisieren()
+        return d
+
+    def teilen(self, teil, frame):
+        """Clip bei Master-Frame ``frame`` in zwei Clips teilen, die sich danach
+        einzeln verschieben lassen. Gibt den rechten (neuen) Clip zurück."""
+        v, n = self._lage(teil)
+        k = int(frame) - v
+        if not 0 < k < n:
+            raise ValueError("Der Abspielkopf steht nicht in diesem Clip")
+        neu = copy.deepcopy(teil)
+        s = float(Fraction(k) / self.fps)
+        if isinstance(teil, Teil):
+            teil.frames, neu.frames, neu.beginn = k, n - k, teil.beginn + k
+            name = teil.sync.get("abschnitt", "")
+            teil.sync["abschnitt"], neu.sync["abschnitt"] = (name + "a").strip(), (name + "b").strip()
+            liste = self.spur_von(teil).teile
+        else:
+            tempo = self.master.tempo
+            neu.beginn = teil.beginn + s * tempo
+            neu.dauer = teil.dauer - s * tempo
+            teil.dauer = s * tempo
+            if not teil.datei_dauer:
+                teil.datei_dauer = neu.datei_dauer = neu.beginn + neu.dauer
+            neu.messung = {"methode": "geteilt"}
+            liste = self.master.teile
+        neu.versatz = float(teil.versatz + s)
+        liste.insert(next(i for i, t in enumerate(liste) if t is teil) + 1, neu)
+        if isinstance(teil, MasterTeil):
+            self.master_aktualisieren()
+        return neu
+
+    def entfernen(self, teil):
+        """Clip ganz aus dem Projekt nehmen (die Datei bleibt, wo sie ist)."""
+        k = self.spur_von(teil)
+        liste = k.teile if k else self.master.teile
+        liste[:] = [t for t in liste if t is not teil]
+        if k is None:
+            self.master_aktualisieren()
+
+    def ersetzen(self, alt, neu):
+        """``neu`` (gerade hinzugefügt, im Korb) an die Stelle von ``alt``:
+        gleicher Dateianfang – gedacht für eine bearbeitete Fassung derselben
+        Aufnahme. ``alt`` wird entfernt. ValueError, wenn ``neu`` dort einen
+        anderen Clip derselben Spur überlappen würde."""
+        if alt.versatz is None:
+            raise ValueError("Der alte Clip liegt nicht in der Zeitleiste")
+        start = alt.versatz - (float(Fraction(alt.beginn) / self.fps) if isinstance(alt, Teil)
+                               else alt.beginn / self.master.tempo)
+        alter_versatz, alt.versatz = alt.versatz, None
+        try:
+            if not self.platz_frei(neu, round(start * self.fps)):
+                raise ValueError("Die neue Datei ist länger und würde einen Nachbarn überlappen – "
+                                 "den Nachbarn erst entfernen oder kürzen")
+        except ValueError:
+            alt.versatz = alter_versatz
+            raise
+        neu.versatz = float(start)
+        info = {"methode": "ersetzt", "statt": Path(alt.datei).name}
+        if isinstance(neu, Teil):
+            neu.sync = info
+        else:
+            # der Bezugsteil der Zeitachse bleibt Bezug
+            neu.messung = {**info, "methode": "bezug"} if alt.messung.get("methode") == "bezug" else info
+        self.entfernen(alt)
+        if isinstance(neu, MasterTeil):
+            self.master_aktualisieren()
+
     def im_korb(self):
         """Alle Teile, die noch nicht platziert sind: [(kamera oder None, teil)]."""
         return [(None, t) for t in self.master.teile if t.versatz is None] + \
@@ -330,13 +473,17 @@ class Projekt:
     def master_stand(self):
         """Kennung der platzierten Pultton-Teile – ändert sie sich, muss die
         verschmolzene Datei neu geschrieben werden."""
-        return f"tempo={self.master.tempo:.9f};" + ";".join(f"{t.datei}@{t.versatz:.6f}" for t in sorted(
+        def kennung(t):
+            k = f"{t.datei}@{t.versatz:.6f}"
+            return k + (f"[{t.beginn:.6f}+{t.dauer:.6f}]" if t.getrimmt else "")
+        return f"tempo={self.master.tempo:.9f};" + ";".join(kennung(t) for t in sorted(
             (t for t in self.master.teile if t.versatz is not None), key=lambda t: t.versatz))
 
     def master_einfach(self):
         """Ein einziger Pultton-Teil bei 0, ohne Tempo-Angleich → keine eigene Datei nötig."""
         teile = [t for t in self.master.teile if t.versatz is not None]
-        return len(teile) == 1 and abs(teile[0].versatz) < 1e-9 and self.master.tempo == 1.0
+        return len(teile) == 1 and abs(teile[0].versatz) < 1e-9 and self.master.tempo == 1.0 \
+            and not teile[0].getrimmt
 
     def tempo_angleichen(self, drift):
         """Pultton-Uhr weicht um ``drift`` (z. B. 230e-6) von den Kameras ab:

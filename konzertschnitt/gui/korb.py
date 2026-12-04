@@ -31,6 +31,9 @@ class _Baum(QTreeWidget):
     def keyPressEvent(self, e):
         """Im Korb: Entf verwirft die gewählten Vorschläge, Enter springt zum Clip."""
         f = self.korb.f
+        if e.key() == Qt.Key_Delete and e.modifiers() & Qt.ShiftModifier:
+            f.clip_entfernen()
+            return
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             if any(id(t) in f.vorschlaege for t in self.korb.gewaehlte_teile()):
                 f.vorschlag_verwerfen()
@@ -107,6 +110,9 @@ class Korb(QWidget):
         self.reiter.addTab(self.aufgaben, "Aufgaben")
 
     # ---------- Anzeige ----------
+
+    def hat_fokus(self):
+        return self.baum.hasFocus()
 
     def gewaehlte_teile(self, gruppen=False):
         """Gewählte Clips; mit ``gruppen`` zählt eine gewählte Kamera als alle ihre Clips."""

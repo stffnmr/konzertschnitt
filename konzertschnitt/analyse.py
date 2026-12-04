@@ -283,7 +283,7 @@ def zusammenfuegen(projekt, kamera, teile, meldung=print):
     info = medien.untersuchen(ziel, genau=True)
     neu = Teil(datei=str(ziel.relative_to(basis)), frames=info.frames, dauer=info.dauer,
                video_start=info.video_start or 0.0, audio_start=info.audio_start,
-               dateigroesse=info.dateigroesse, quelle=erste.quelle or erste.datei,
+               dateigroesse=info.dateigroesse, quelle=erste.quelle or erste.datei, gesamt=info.frames,
                versatz=erste.versatz, sync={**(erste.sync or {}), "zusammengefuegt": [t.name for t in teile]})
     i = next(i for i, t in enumerate(kamera.teile) if t is erste)
     kamera.teile = [t for t in kamera.teile if not any(t is x for x in teile)]
@@ -300,7 +300,8 @@ def teilen(projekt, kamera, teil, schnitte):
     for n, (a, b) in enumerate(zip(grenzen, grenzen[1:]), 1):
         stuecke.append(Teil(datei=teil.datei, frames=b - a, dauer=(b - a) / fps, video_start=teil.video_start,
                             audio_start=teil.audio_start, dateigroesse=teil.dateigroesse, quelle=teil.quelle,
-                            beginn=teil.beginn + a,
+                            beginn=teil.beginn + a, gesamt=teil.gesamt or (teil.beginn + teil.frames
+                                                                           if not teil.beginn else 0),
                             versatz=None if teil.versatz is None else teil.versatz + a / fps,
                             sync={**(teil.sync or {}), "abschnitt": f"{n}/{len(grenzen) - 1}"}))
     i = next(i for i, t in enumerate(kamera.teile) if t is teil)

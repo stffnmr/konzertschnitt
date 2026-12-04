@@ -147,3 +147,69 @@ def test_sicherungen(p, tmp_path):
     assert len(list(ordner.glob("konzert_*.json"))) == 1
     p.speichern()                                     # innerhalb von 10 min keine weitere
     assert len(list(ordner.glob("konzert_*.json"))) == 1
+
+
+# ---------- Clips bearbeiten (Material ausrichten) ----------
+
+def _kamera_teil(p, name="A", i=0):
+    t = p.kamera(name).teile[i]
+    t.gesamt = 1000
+    return t
+
+
+def test_trimmen_kamera_bleibt_synchron(p):
+    t = _kamera_teil(p)                       # Datei-Bild f liegt bei Master-Frame f
+    assert p.trimmen(t, "anfang", 100) == 100
+    assert (t.beginn, t.frames, t.versatz_frames(p.fps)) == (100, 900, 100)
+    assert p.trimmen(t, "ende", 500) == -500 and t.frames == 400
+    # Master-Frame m zeigt weiterhin Datei-Bild m
+    assert t.versatz_frames(p.fps) - t.beginn == 0
+    p.trimmen(t, "anfang", -50)               # nicht vor den Dateianfang
+    assert t.beginn == 0 and t.versatz_frames(p.fps) == 0
+    p.trimmen(t, "ende", 5000)                # nicht über das Dateiende
+    assert t.frames == 1000
+
+
+def test_trimmen_nicht_ueber_nachbarn(p):
+    a = _kamera_teil(p, "A", 0)               # 0–1000
+    b = _kamera_teil(p, "A", 1)               # 1500–2500
+    p.trimmen(b, "anfang", 1600)
+    p.trimmen(b, "anfang", 800)               # Nachbar a endet bei 1000, Datei ab 1500
+    assert b.versatz_frames(p.fps) == 1500
+    p.trimmen(a, "ende", 900)
+    b.beginn, b.frames, b.versatz = 600, 400, 2100 / 25   # b könnte nach vorn bis 1500
+    p.trimmen(b, "anfang", 1000)
+    assert b.versatz_frames(p.fps) == 1500 and b.beginn == 0
+
+
+def test_teilen_und_entfernen(p):
+    a = _kamera_teil(p)
+    rechts = p.teilen(a, 300)
+    assert (a.frames, rechts.beginn, rechts.frames, rechts.versatz_frames(p.fps)) == (300, 300, 700, 300)
+    assert p.kamera("A").teile[1] is rechts and a.sync["abschnitt"] == "a"
+    with pytest.raises(ValueError):
+        p.teilen(a, 300)                      # Schnitt am Rand → kein Clip
+    p.entfernen(rechts)
+    assert rechts not in p.kamera("A").teile and p.teil_bei("A", 400) is None
+
+
+def test_pultton_trimmen_teilen_ersetzen(p):
+    from konzertschnitt.projekt import MasterTeil
+    m = MasterTeil("m.wav", dauer=100.0, datei_dauer=100.0, versatz=0.0, messung={"methode": "bezug"})
+    p.master.teile = [m]
+    p.trimmen(m, "ende", 2000)                # 80 s
+    assert m.dauer == pytest.approx(80.0) and m.getrimmt
+    assert "[0.000000+80.000000]" in p.master_stand() and not p.master_einfach()
+    b = p.teilen(m, 1000)
+    assert (m.dauer, b.beginn, b.dauer, b.versatz) == pytest.approx((40.0, 40.0, 40.0, 40.0))
+    p.trimmen(b, "anfang", 500)               # nicht über den Nachbarn m (endet bei 1000)
+    assert b.versatz == pytest.approx(40.0)
+    neu = MasterTeil("neu.wav", dauer=90.0, datei_dauer=90.0)
+    p.master.teile.append(neu)
+    with pytest.raises(ValueError):
+        p.ersetzen(m, neu)                    # 90 s würde b überlappen
+    assert m.versatz == 0.0 and neu.versatz is None
+    p.entfernen(b)
+    p.ersetzen(m, neu)
+    assert p.master.teile == [neu] and neu.versatz == 0.0 and neu.messung["methode"] == "bezug"
+    assert p.master_einfach()

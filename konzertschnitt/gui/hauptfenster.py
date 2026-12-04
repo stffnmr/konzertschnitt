@@ -126,6 +126,8 @@ class Hauptfenster(QMainWindow):
         z.clipGewaehlt.connect(self._clip_gewaehlt)
         z.clipVerschoben.connect(self._clip_verschoben)
         z.clipAbgelegt.connect(lambda t, v: self._clip_verschoben(t, v, aus_korb=True))
+        z.clipGetrimmt.connect(self._clip_getrimmt)
+        z.clipAktion.connect(self._clip_aktion)
         z.sperreUmschalten.connect(self._sperre)
         z.teil_finden = self._teil_finden
 
@@ -291,6 +293,14 @@ class Hauptfenster(QMainWindow):
         self.a_drift.setIconText("Drift prüfen …")
         self.a_zurueck_korb = a("Zurück in den Korb", self.zurueck_in_korb,
                                 tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten, Spur entsperrt)")
+        self.a_clip_teilen = a("Clip am Abspielkopf &teilen", lambda: self.clip_teilen(), "S",
+                               "Gewählten Clip in zwei Clips teilen (beim Ausrichten, Spur entsperrt)")
+        self.a_clip_entfernen = a("Clip aus dem Projekt &entfernen", lambda: self.clip_entfernen(), "Shift+Del",
+                                  "Gewählten Clip (Zeitleiste) bzw. gewählte Dateien im Korb aus dem Projekt nehmen "
+                                  "– die Dateien selbst bleiben")
+        self.a_clip_ersetzen = a("Clip durch andere Datei e&rsetzen …", lambda: self.clip_ersetzen(),
+                                 tip="Gewählten Clip durch eine bearbeitete Fassung derselben Aufnahme ersetzen "
+                                     "(gleicher Anfang)")
         for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Alles automatisch"),
                           (self.a_vorschlag_ok, "✓ Übernehmen"), (self.a_vorschlag_weiter, "Nächster Treffer"),
                           (self.a_vorschlag_weg, "✗ Verwerfen"), (self.a_ausrichten, "Material ausrichten"),
@@ -313,7 +323,8 @@ class Hauptfenster(QMainWindow):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
         for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
-                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb):
+                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb,
+                  self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
         m = mb.addMenu("&Sync")
@@ -795,6 +806,9 @@ class Hauptfenster(QMainWindow):
         self.a_vorschlag_weg.setEnabled(bool(self.vorschlaege))
         self.a_vorschlag_weiter.setEnabled(any(len(l) > 1 for _, l, _ in self.vorschlaege.values()))
         self.a_zurueck_korb.setEnabled(self.ausrichten)
+        self.a_clip_teilen.setEnabled(self.ausrichten)
+        self.a_clip_ersetzen.setEnabled(self.ausrichten)
+        self.a_clip_entfernen.setEnabled(bool(p))
         self.a_analysieren.setEnabled(bool(p and any(k.teile for k in p.kameras)))
         self.a_drift.setEnabled(bool(p and any(t.versatz is not None for k in p.kameras for t in k.teile)))
         self.a_lieder.setEnabled(bool(p and p.marker))
@@ -1159,6 +1173,145 @@ class Hauptfenster(QMainWindow):
             self.protokoll(f"Zurück in den Korb: {self._teil_name(t)}")
         self.zeitleiste.gewaehlter_clip = None
         self.zeitleiste.clip_env = None
+        self._material_geaendert()
+
+    # ================= Clips bearbeiten (Material ausrichten) =================
+
+    def _clip_pruefen(self, t, was):
+        """Clip (sonst der gewählte) in einer entsperrten Spur beim Ausrichten – sonst Hinweis und None."""
+        if not self.p:
+            return None
+        if not self.ausrichten:
+            self.statusBar().showMessage(f"{was}: nur im Modus „Material ausrichten“ (A)", 5000)
+            return None
+        t = t or self.zeitleiste.gewaehlter_clip
+        if t is None or t.versatz is None:
+            self.statusBar().showMessage(f"{was}: erst einen Clip in der Zeitleiste anklicken", 5000)
+            return None
+        if self._spur_schluessel(t) not in self.zeitleiste.entsperrt:
+            self.statusBar().showMessage(f"{was}: Spur {self._spur_schluessel(t)} ist gesperrt – "
+                                         "erst 🔒 im Spurkopf entsperren", 6000)
+            return None
+        return t
+
+    def _clip_aktion(self, t, was):
+        {"teilen": self.clip_teilen, "korb": lambda t: self.zurueck_in_korb(),
+         "entfernen": lambda t: self.clip_entfernen(t), "ersetzen": self.clip_ersetzen}[was](t)
+
+    def _clip_getrimmt(self, t, seite, rand):
+        """Clip-Rand gezogen: kürzen/verlängern, das Bild bleibt synchron."""
+        if not self._clip_pruefen(t, "Kürzen/Verlängern"):
+            return
+        fps = self._fps()
+        name = self._teil_name(t)
+        self._merken()
+        d = self.p.trimmen(t, seite, rand)
+        if not d:
+            self.rueck.pop()
+            return
+        kuerzer = (d > 0) == (seite == "anfang")
+        self.protokoll(f"{name}: {'Anfang' if seite == 'anfang' else 'Ende'} um {abs(d)} Bilder "
+                       f"({abs(d) / fps:.2f} s) {'gekürzt' if kuerzer else 'verlängert'}")
+        self.rueck[-1]["_was"] = f"{name} {'gekürzt' if kuerzer else 'verlängert'}"
+        self._clip_gewaehlt(t)
+        self._material_geaendert()
+
+    def clip_teilen(self, t=None):
+        t = self._clip_pruefen(t, "Teilen")
+        if not t:
+            return
+        f = self._jetzt()
+        v, n = self.p._lage(t)
+        if not v < f < v + n:
+            self.statusBar().showMessage("Teilen: den Abspielkopf (im Zeitlineal) auf die Stelle im Clip setzen, "
+                                         "an der geteilt werden soll", 6000)
+            return
+        name = self._teil_name(t)
+        self._merken(f"{name} geteilt bei {zeitcode(f, self._fps())}")
+        self.p.teilen(t, f)
+        self._clip_gewaehlt(t)
+        self._material_geaendert()
+
+    def clip_entfernen(self, t=None):
+        """Clip ganz aus dem Projekt nehmen: der gewählte Clip der Zeitleiste
+        (beim Ausrichten, Spur entsperrt) oder die im Korb gewählten Dateien.
+        Die Dateien bleiben auf der Platte; Rückgängig holt sie zurück."""
+        if not self.p:
+            return
+        if t is not None or (self.ausrichten and self.zeitleiste.gewaehlter_clip is not None
+                             and not self.korb.hat_fokus()):
+            t = self._clip_pruefen(t, "Entfernen")
+            ziele = [t] if t else []
+        else:
+            ziele = [x for x in self.korb.gewaehlte_teile() if x.versatz is None]
+            if not ziele:
+                self.statusBar().showMessage("Entfernen: einen Clip in der Zeitleiste (Ausrichten, Spur entsperrt) "
+                                             "oder Dateien im Korb wählen", 6000)
+                return
+        if not ziele:
+            return
+        namen = ", ".join(self._teil_name(x) for x in ziele)
+        self._merken(f"Aus dem Projekt entfernt: {namen}")
+        for x in ziele:
+            self.p.entfernen(x)
+            self.vorschlaege.pop(id(x), None)
+        self.zeitleiste.gewaehlter_clip = None
+        self.zeitleiste.clip_env = None
+        self._material_geaendert()
+
+    def clip_ersetzen(self, t=None):
+        """Gewählten Clip durch eine andere Datei ersetzen (z. B. extern
+        reparierter Pultton): die neue Datei beginnt dort, wo die alte begann."""
+        alt = self._clip_pruefen(t, "Ersetzen")
+        if not alt:
+            return
+        p = self.p
+        spur = p.spur_von(alt)
+        ordner = str(p.datei(alt.datei).parent)
+        filter_ = "Ton (*.wav *.flac *.mp3 *.m4a *.aif *.aiff);;Alle (*)" if spur is None else \
+            "Video (*.mts *.MTS *.m2ts *.ts *.mp4 *.MP4 *.mov *.MOV *.mkv);;Alle (*)"
+        datei, _ = QFileDialog.getOpenFileName(self, f"{self._teil_name(alt)} ersetzen durch …", ordner, filter_)
+        if not datei:
+            return
+        pfad = Path(datei).resolve()
+        liste = p.master.teile if spur is None else spur.teile
+        vorhanden = next((x for x in liste if p.datei(getattr(x, "quelle", "") or x.datei) == pfad), None)
+        if vorhanden is not None:
+            if vorhanden.versatz is not None:
+                QMessageBox.warning(self, "Ersetzen", f"{pfad.name} liegt schon in der Zeitleiste.")
+                return
+            self._ersetzen_ausfuehren(alt, vorhanden)
+            return
+        self.protokoll(f"Ersetzen: {pfad.name} wird untersucht …")
+
+        def aufgabe(arb):
+            if spur is None:
+                return arb.daten.material_hinzufuegen([pfad], meldung=arb.meldung.emit)
+            return arb.daten.material_hinzufuegen((), {spur.name: [pfad]}, meldung=arb.meldung.emit)
+
+        def danach(neue):
+            if self.p is not p or not neue:
+                return
+            self._import_eintragen(neue)
+            neu = next((x for x in liste if p.datei(getattr(x, "quelle", "") or x.datei) == pfad), None)
+            if neu is not None and alt in liste:
+                self._ersetzen_ausfuehren(alt, neu)
+        self._hintergrund("Ersetzen", aufgabe, danach, vorbereiten=lambda: copy.deepcopy(self.p))
+
+    def _ersetzen_ausfuehren(self, alt, neu):
+        name_alt, name_neu = self._teil_name(alt), self._teil_name(neu)
+        self._merken()
+        try:
+            self.p.ersetzen(alt, neu)
+        except ValueError as e:
+            self.rueck.pop()
+            QMessageBox.warning(self, "Ersetzen", f"{name_alt} → {name_neu}:\n{e}\n\n"
+                                f"{name_neu} liegt jetzt im Korb.")
+            self._material_geaendert()
+            return
+        self.rueck[-1]["_was"] = f"{name_alt} ersetzt durch {name_neu}"
+        self.protokoll(f"Ersetzt: {name_alt} → {name_neu} (gleicher Anfang)")
+        self._clip_gewaehlt(neu)
         self._material_geaendert()
 
     def _clip_ruecken(self, n):
@@ -1777,7 +1930,7 @@ class Hauptfenster(QMainWindow):
 
     def _lagen(self):
         p = self.p
-        return ([(t.datei, t.versatz) for t in p.master.teile] +
+        return ([(t.datei, t.versatz, t.beginn, t.dauer) for t in p.master.teile] +
                 [(k.name, t.datei, t.beginn, t.frames, t.versatz) for k in p.kameras for t in k.teile])
 
     def _herstellen(self, z):

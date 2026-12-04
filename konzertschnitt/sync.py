@@ -328,6 +328,7 @@ def master_schreiben(projekt, meldung=print):
             pos = start
         weg = pos - start
         laenge = int(round(t.dauer / m.tempo * rate))
+        vorn = int(round(t.beginn / m.tempo * rate))       # gekürzter/geteilter Teil: erst ab ``beginn``
         if weg >= laenge:
             continue
         eingaben += ["-i", str(projekt.datei(t.datei))]
@@ -335,7 +336,7 @@ def master_schreiben(projekt, meldung=print):
         tempo = f"asetrate={t.abtastrate * m.tempo:.6f}," if m.tempo != 1.0 else ""
         graph.append(f"[{len(eingaben) // 2 - 1}:a:0]{tempo}aresample={rate},"
                      f"aformat=sample_fmts=s32:channel_layouts=stereo,"
-                     f"atrim=start_sample={weg},asetpts=N/SR/TB[t{n}]")
+                     f"atrim=start_sample={vorn + weg}:end_sample={vorn + laenge},asetpts=N/SR/TB[t{n}]")
         namen.append(f"[t{n}]")
         pos = start + laenge
     graph.append(f"{''.join(namen)}concat=n={len(namen)}:v=0:a=1[aus]")

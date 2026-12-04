@@ -158,6 +158,8 @@ def _ton_spur(projekt, bereiche, stille):
     fps = float(projekt.fps)
     master = projekt.datei(projekt.master.datei)
     ende = projekt.master.dauer
+    if not any(t.versatz is not None for t in projekt.master.teile):
+        ende = 0.0                    # kein Pultton in der Zeitleiste → Stille statt altem Ton
     aus = []
     for von, bis in bereiche:
         a, b = von / fps, bis / fps

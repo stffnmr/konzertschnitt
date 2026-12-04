@@ -113,6 +113,10 @@ Kürzeln erzeugt). Das Wichtigste:
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |
 | **T** | Schnitte bearbeiten (Anfasser, ←/→, Leertaste = Schnitt ansehen) |
 | **A** | Material ausrichten (🔒 im Spurkopf, Clips ziehen, Entf = zurück in den Korb) |
+| Clip-Rand ziehen (Doppelpfeil) | beim Ausrichten: Clip kürzen/verlängern – das Bild bleibt synchron, nicht über Dateiende oder Nachbarn |
+| S | beim Ausrichten: gewählten Clip am Abspielkopf teilen |
+| Umschalt+Entf | Clip (Zeitleiste) bzw. gewählte Dateien im Korb aus dem Projekt entfernen – die Dateien bleiben |
+| Rechtsklick auf Clip | beim Ausrichten: teilen, in den Korb, entfernen, **durch andere Datei ersetzen** (z. B. reparierter Pultton, gleicher Anfang) |
 | Strg+P · Strg+Enter · N | passend einfügen · Vorschlag übernehmen · nächster Treffer |
 | I / O, Umschalt+Ziehen · X / Umschalt+X / U | Bereich · auslassen / mit Schwarz / wiederherstellen |
 | M · Rechtsklick/Doppelklick auf Marker | Lied-Marker setzen · umbenennen/verschieben/löschen |
