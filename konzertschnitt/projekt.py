@@ -398,6 +398,70 @@ class Projekt:
             self.master_aktualisieren()
         return d
 
+    # ---------- Wo darf ein Clip überhaupt liegen? ----------
+
+    def suchfenster(self, teil):
+        """Wo ein Kameraclip im Korb nur liegen kann, gemessen an schon
+        platzierten Clips derselben Kamera – eine Kamera nimmt der Reihe nach auf:
+
+        * Stücke derselben Datei: nach dem Vorgänger, vor dem Nachfolger
+          (Abstand ≥ 0 – dazwischen war die Kamera höchstens angehalten),
+        * andere Dateien: nach dem Ende früherer, vor dem Anfang späterer Dateien
+          (Reihenfolge nach Dateiname).
+
+        Nur bestätigte Clips zählen – ein vorläufiger Vorschlag (vielleicht
+        falsch) schränkt nichts ein. Gibt (frühester, spätester Start in Frames
+        – je None = offen, [Anschluss-Lagen]) zurück; Anschluss = nahtlos an ein
+        Nachbarstück derselben Datei. None, wenn nichts einschränkt oder die
+        platzierten Clips sich widersprechen (siehe ``reihenfolge_fehler``)."""
+        if not isinstance(teil, Teil):
+            return None
+        k = self.spur_von(teil)
+        name = Path(teil.quelle or teil.datei).name
+        lo = hi = None
+        anschluss = []
+        for x in k.teile:
+            if x is teil or x.versatz is None or x.sync.get("vorlaeufig"):
+                continue
+            s0, n = self._lage(x)
+            x_name = Path(x.quelle or x.datei).name
+            if x.datei == teil.datei:
+                anker = s0 - x.beginn + teil.beginn        # Lage, wenn ohne Pause aufgenommen
+                if x.beginn < teil.beginn:
+                    lo = anker if lo is None else max(lo, anker)
+                    if x.beginn + x.frames == teil.beginn:
+                        anschluss.append(anker)
+                else:
+                    hi = anker if hi is None else min(hi, anker)
+                    if teil.beginn + teil.frames == x.beginn:
+                        anschluss.append(anker)
+            elif x_name < name:                            # frühere Datei: lief bis zu ihrem Dateiende
+                ende = s0 - x.beginn + self.datei_frames(x)
+                lo = ende + teil.beginn if lo is None else max(lo, ende + teil.beginn)
+            else:                                          # spätere Datei: unsere Datei endete vorher
+                grenze = s0 - x.beginn - self.datei_frames(teil) + teil.beginn
+                hi = grenze if hi is None else min(hi, grenze)
+        if lo is None and hi is None:
+            return None
+        if lo is not None and hi is not None and lo > hi:
+            return None                                    # Widerspruch: lieber ohne Fenster suchen
+        return lo, hi, sorted(set(a for a in anschluss if (lo is None or a >= lo) and (hi is None or a <= hi)))
+
+    def reihenfolge_fehler(self, kamera):
+        """Bestätigt platzierte Clips einer Kamera, deren Lage der Aufnahme-
+        Reihenfolge widerspricht: [(früher aufgenommen, liegt aber dahinter)]."""
+        def schluessel(t):
+            return Path(t.quelle or t.datei).name, t.beginn
+        teile = sorted((t for t in kamera.teile if t.versatz is not None and not t.sync.get("vorlaeufig")),
+                       key=schluessel)
+        fehler = []
+        for a, b in zip(teile, teile[1:]):
+            sa, sb = self._lage(a)[0], self._lage(b)[0]
+            mindest = (b.beginn - a.beginn) if a.datei == b.datei else a.frames
+            if sb < sa + mindest:
+                fehler.append((a, b))
+        return fehler
+
     # ---------- Pause verlängern (Platz schaffen) ----------
 
     def _ueberlapp(self, a, b):

@@ -850,7 +850,9 @@ class Hauptfenster(QMainWindow):
                     e = liste[0]
                     abgelegt = self._vorlaeufig_ablegen(t, liste, 0)
                     self.protokoll(f"Vorschlag {self._teil_name(t)}: {zeitcode(round(e.lage(self.p) * fps), fps)}, "
-                                   f"Güte {e.guete:.1f}" + (f" (+{len(liste) - 1} weitere Treffer)" if len(liste) > 1 else "")
+                                   + ("nahtloser Anschluss an das Nachbarstück derselben Datei"
+                                      if getattr(e, "anschluss", False) else f"Güte {e.guete:.1f}")
+                                   + (f" (+{len(liste) - 1} weitere Treffer)" if len(liste) > 1 else "")
                                    + (" – liegt vorläufig in der Spur" if abgelegt else " – überlappt, nur angezeigt"))
                 else:
                     self.protokoll(f"Kein Treffer für {self._teil_name(t)} – beim Ausrichten von Hand ablegen")
@@ -1101,9 +1103,9 @@ class Hauptfenster(QMainWindow):
             return
         self._merken(f"Platz geschafft: „{name}“ um {zeitcode(x, fps)} nach hinten")
         p.pultton_nach_hinten(traeger, x)
-        e = liste[i]
-        liste[i] = sync.SyncErgebnis(**{**e.__dict__, "versatz": e.versatz + x / fps,
-                                        "ton_versatz": e.ton_versatz + x / fps})
+        e = copy.copy(liste[i])
+        e.versatz, e.ton_versatz = e.versatz + x / fps, e.ton_versatz + x / fps
+        liste[i] = e
         abgelegt = self._vorlaeufig_ablegen(t, liste, i)
         self.protokoll(f"Pause verlängert: „{name}“ und {len(kams)} Kameraclip(s) um {zeitcode(x, fps)} nach hinten"
                        + (f" – {self._teil_name(t)} liegt jetzt vorläufig" if abgelegt else ""))

@@ -281,15 +281,64 @@ def vorschlaege(projekt, teile, meldung=print, fortschritt=None):
     master = MasterTon(projekt.datei(projekt.master.datei))
     _huellkurve_speichern(projekt, master.env)
     lager = TonLager(projekt)
+    fps = float(projekt.fps)
     aus = {}
     for n, t in enumerate(teile):
-        meldung(f"  suche Platz für {t.name} …")
-        aus[id(t)] = kandidaten(master, lager.ton(t))
+        fenster = projekt.suchfenster(t) if hasattr(t, "frames") else None
+        if hasattr(t, "frames") and fenster is None:
+            for a_, b_ in projekt.reihenfolge_fehler(projekt.spur_von(t)):
+                meldung(f"  ⚠ Reihenfolge: {b_.name} liegt vor {a_.name}, wurde aber danach aufgenommen – "
+                        "einer von beiden liegt falsch (Fenster deshalb nicht genutzt)")
+        if fenster is None:
+            meldung(f"  suche Platz für {t.name} …")
+            aus[id(t)] = kandidaten(master, lager.ton(t))
+        else:
+            lo, hi, anschluss = fenster
+            von = "Anfang" if lo is None else f"{lo / fps:.1f} s"
+            bis = "Ende" if hi is None else f"{(hi + t.frames) / fps:.1f} s"
+            meldung(f"  suche Platz für {t.name} zwischen den Nachbarn ({von} … {bis}) …")
+            aus[id(t)] = _im_fenster(master, lager.ton(t), lo, hi, anschluss, t.frames, fps)
         for e in aus[id(t)]:
             e.bezug = projekt.verschoben
         if fortschritt:
             fortschritt((n + 1) / len(teile))
     return aus
+
+
+class _Ausschnitt:
+    """Teil des Pulttons für die Suche in einem Fenster (gleiche Felder wie MasterTon)."""
+
+    def __init__(self, master, a, b):
+        self.ton = master.ton[a:b]
+        self.env = master.env[a // BLOCK: b // BLOCK]
+
+
+def _im_fenster(master, ton, lo, hi, anschluss, frames, fps):
+    """Kandidaten nur im erlaubten Fenster (Start zwischen lo und hi, Frames,
+    je None = offen) – kleiner Suchraum, weniger Verwechslungen. Dazu die
+    nahtlosen Anschluss-Lagen als eigene Vorschläge, falls der Ton dort nichts findet."""
+    rand = 2.0
+    a_s = max(0.0, (lo / fps - rand) if lo is not None else 0.0)
+    b_s = min(len(master.ton) / RATE, ((hi + frames) / fps + rand) if hi is not None else len(master.ton) / RATE)
+    a = int(a_s * RATE) // BLOCK * BLOCK
+    b = int(b_s * RATE)
+    aus = []
+    if ton is not None and b - a > RATE:
+        for e in kandidaten(_Ausschnitt(master, a, b), ton):
+            e.versatz += a / RATE
+            e.ton_versatz += a / RATE
+            if (lo is None or e.versatz >= lo / fps - 0.5) and (hi is None or e.versatz <= hi / fps + 0.5):
+                aus.append(e)
+    sicher = any(verlaesslich(e, fps) for e in aus)
+    naht = []
+    for f in anschluss:
+        if not any(abs(e.versatz * fps - f) < 2 for e in aus):
+            e = SyncErgebnis(versatz=f / fps, ton_versatz=f / fps, guete=0.0, streuung_ms=float("nan"),
+                             drift_ppm=0.0, fenster=0)
+            e.anschluss = True
+            naht.append(e)
+    # Findet der Ton im Fenster nichts Verlässliches, ist der nahtlose Anschluss der beste Vorschlag
+    return aus + naht if sicher else naht + aus
 
 
 def master_vorschlaege(projekt, teile, meldung=print):

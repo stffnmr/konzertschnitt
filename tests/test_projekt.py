@@ -251,3 +251,40 @@ def test_platz_schaffen_pause_verlaengern(p):
     assert hinten == [m2] and kams == [b]
     assert (m2.versatz, round(b.versatz * 25), p.schnitt[1].ab) == (60.0, 1490, 1800)
     assert a1.versatz == 0.0 and p.platz_frei(a2, v + x)
+
+
+def test_suchfenster_stuecke_derselben_datei(p):
+    """Stücke einer Datei liegen der Reihe nach: Fenster zwischen Vorgänger und Nachfolger."""
+    k = p.kamera("A")
+    vor = Teil("hand", frames=500, dauer=20, versatz=100 / 25, beginn=0, gesamt=3000)
+    mitte = Teil("hand", frames=700, dauer=28, versatz=None, beginn=500, gesamt=3000)
+    nach = Teil("hand", frames=800, dauer=32, versatz=2000 / 25, beginn=1200, gesamt=3000)
+    k.teile = [vor, mitte, nach]
+    lo, hi, anschluss = p.suchfenster(mitte)
+    assert (lo, hi) == (600, 1300) and anschluss == [600, 1300]     # beide Nachbarn schließen nahtlos an
+    nach.versatz = None
+    assert p.suchfenster(mitte) == (600, None, [600])
+    vor.versatz = None
+    assert p.suchfenster(mitte) is None                             # nichts platziert → keine Einschränkung
+
+
+def test_suchfenster_andere_dateien(p):
+    """Spätere Datei derselben Kamera: erst nach dem Dateiende der früheren."""
+    a1, a2 = p.kamera("A").teile                    # „a1“ 0–1000, Datei 1200 Bilder lang
+    a1.gesamt = 1200
+    a2.versatz, a2.gesamt = None, 1000
+    lo, hi, _ = p.suchfenster(a2)
+    assert lo == 1200 and hi is None
+
+
+def test_suchfenster_ignoriert_vorlaeufige_und_meldet_widersprueche(p):
+    k = p.kamera("A")
+    erstes = Teil("hand", frames=500, dauer=20, versatz=9000 / 25, beginn=0, gesamt=3000,
+                  sync={"vorlaeufig": True})               # unbestätigter, falscher Vorschlag weit hinten
+    mitte = Teil("hand", frames=700, dauer=28, versatz=None, beginn=500, gesamt=3000)
+    nach = Teil("hand", frames=800, dauer=32, versatz=2000 / 25, beginn=1200, gesamt=3000)
+    k.teile = [erstes, mitte, nach]
+    assert p.suchfenster(mitte) == (None, 1300, [1300])    # der vorläufige zählt nicht
+    erstes.sync = {}                                       # bestätigt → widerspricht der Reihenfolge
+    assert p.reihenfolge_fehler(k) == [(erstes, nach)]
+    assert p.suchfenster(mitte) is None                    # Widerspruch → ohne Fenster suchen
