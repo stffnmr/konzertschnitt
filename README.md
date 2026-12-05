@@ -33,7 +33,8 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
    sich vorher in der Clip-Ansicht prüfen und verschieben.
 3. **Passend einfügen** (Strg+P): per Ton bis zu drei mögliche Stellen je Clip,
    gestrichelt in der Spur (rot = überlappt). Übernehmen, nächster Treffer
-   (N) oder verwerfen. „Alles automatisch“ übernimmt die besten sicheren.
+   (N) oder verwerfen. „Sichere Treffer sofort platzieren“ (Material-Menü) übernimmt die besten sicheren
+   ohne einzelne Nachfrage.
 4. **Material ausrichten** (A), nur wenn die Automatik versagt: Spur per 🔒
    entsperren, Clip ziehen oder bildweise mit ←/→ rücken. Die Wellenform des
    Kameratons liegt orange über dem Pultton. Clips lassen sich nicht über

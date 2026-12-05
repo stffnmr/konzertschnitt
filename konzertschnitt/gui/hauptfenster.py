@@ -278,8 +278,9 @@ class Hauptfenster(QMainWindow):
 
         self.a_passend = a("&Passend einfügen", self.passend_einfuegen, "Ctrl+P",
                            "Für die gewählten Clips im Korb (sonst alle) per Ton Plätze vorschlagen")
-        self.a_alles_auto = a("Alles im Korb &automatisch einfügen", self.alles_automatisch,
-                              tip="Bester sicherer Vorschlag je Clip wird direkt übernommen (steht im Protokoll)")
+        self.a_alles_auto = a("Korb: sichere Treffer sofort &platzieren …", self.alles_automatisch,
+                              tip="Für jeden Clip im Korb wird der beste sichere Ton-Treffer ohne einzelne "
+                                  "Nachfrage übernommen; unsichere bleiben im Korb (steht im Protokoll)")
         self.a_vorschlag_ok = a("Vorschlag &übernehmen", self.vorschlag_uebernehmen, "Ctrl+Return",
                                 "Gewählte (sonst alle) Vorschläge platzieren")
         self.a_vorschlag_weiter = a("&Nächster Treffer", self.vorschlag_weiter, "N",
@@ -305,7 +306,7 @@ class Hauptfenster(QMainWindow):
         self.a_clip_ersetzen = a("Clip durch andere Datei e&rsetzen …", lambda: self.clip_ersetzen(),
                                  tip="Gewählten Clip durch eine bearbeitete Fassung derselben Aufnahme ersetzen "
                                      "(gleicher Anfang)")
-        for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Alles automatisch"),
+        for akt, kurz in ((self.a_passend, "Passend einfügen"), (self.a_alles_auto, "Sichere Treffer platzieren …"),
                           (self.a_vorschlag_ok, "✓ Übernehmen"), (self.a_vorschlag_weiter, "Nächster Treffer"),
                           (self.a_vorschlag_weg, "✗ Verwerfen"), (self.a_ausrichten, "Material ausrichten"),
                           (self.a_zurueck_korb, "↩ In den Korb")):
@@ -655,14 +656,15 @@ class Hauptfenster(QMainWindow):
             self.statusBar().showMessage("Der Korb ist leer", 3000)
             return
         n = len(self.p.im_korb())
-        if QMessageBox.question(self, "Alles automatisch", f"{n} Clip(s) im Korb automatisch platzieren?\n\n"
-                                "Je Clip wird der beste sichere Treffer übernommen. Jede Platzierung steht im "
+        if QMessageBox.question(self, "Sichere Treffer platzieren", f"{n} Clip(s) im Korb ohne einzelne "
+                                "Nachfrage platzieren?\n\nJe Clip wird der beste sichere Ton-Treffer übernommen, "
+                                "unsichere Clips bleiben im Korb. Jede Platzierung steht im "
                                 "Protokoll; Strg+Z macht alles auf einmal rückgängig.",
                                 QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
             return
         self._auto_vorher = self._zustand()
-        self._auto_vorher["_was"] = "Alles automatisch"
-        self.protokoll("Alles automatisch einfügen …")
+        self._auto_vorher["_was"] = "Sichere Treffer platziert"
+        self.protokoll("Sichere Treffer sofort platzieren …")
         self.passend_einfuegen(alle=True, automatisch=True)
 
     # ================= Korb: Vorschläge =================
@@ -705,7 +707,7 @@ class Hauptfenster(QMainWindow):
         if not self.p:
             return
         p = self.p
-        teile = [] if alle else [t for t in self.korb.gewaehlte_teile() if t.versatz is None]
+        teile = [] if alle else [t for t in self.korb.gewaehlte_teile(gruppen=True) if t.versatz is None]
         teile = teile or [t for _, t in p.im_korb()]
         if not teile:
             self.statusBar().showMessage("Nichts im Korb – zum Neu-Platzieren erst „Zurück in den Korb“", 4000)
@@ -760,11 +762,11 @@ class Hauptfenster(QMainWindow):
             if erster:
                 self.springen(round(erster[1][erster[2]].lage(self.p) * fps))
                 self.zeitleiste.zeigen(self.zeitleiste.position)
-        self._hintergrund("Alles automatisch" if automatisch else "Passend einfügen", aufgabe, danach,
+        self._hintergrund("Sichere Treffer platzieren" if automatisch else "Passend einfügen", aufgabe, danach,
                           vorbereiten=vorbereiten)
 
     def _automatisch_uebernehmen(self, kopie, rueck, erg):
-        """Eine Runde „Alles automatisch“: beste sichere freie Lage je Clip übernehmen."""
+        """Eine Runde „Sichere Treffer platzieren“: beste sichere freie Lage je Clip übernehmen."""
         fps = float(self.p.fps)
         platziert = 0
         for ident, liste in erg.items():
@@ -798,7 +800,7 @@ class Hauptfenster(QMainWindow):
         else:
             for _, t in rest:
                 self.protokoll(f"Kein sicherer Platz: {self._teil_name(t)} – passend einfügen oder von Hand")
-            self.protokoll(f"Alles automatisch: fertig, {len(rest)} Clip(s) im Korb")
+            self.protokoll(f"Sichere Treffer platziert: fertig, {len(rest)} Clip(s) bleiben im Korb")
 
     def _aktionen_zustand(self):
         """Aktionen ausgrauen, die gerade nichts tun würden (auch die Korb-Knöpfe)."""
@@ -808,14 +810,110 @@ class Hauptfenster(QMainWindow):
         self.a_alles_auto.setEnabled(korb)
         self.a_vorschlag_ok.setEnabled(bool(self.vorschlaege))
         self.a_vorschlag_weg.setEnabled(bool(self.vorschlaege))
-        self.a_vorschlag_weiter.setEnabled(any(len(l) > 1 for _, l, _ in self.vorschlaege.values()))
         self.a_zurueck_korb.setEnabled(self.ausrichten)
         self.a_clip_teilen.setEnabled(self.ausrichten)
         self.a_clip_ersetzen.setEnabled(self.ausrichten)
         self.a_clip_entfernen.setEnabled(bool(p))
-        self.a_analysieren.setEnabled(bool(p and any(k.teile for k in p.kameras)))
         self.a_drift.setEnabled(bool(p and any(t.versatz is not None for k in p.kameras for t in k.teile)))
         self.a_lieder.setEnabled(bool(p and p.marker))
+        self._korb_zustand()
+
+    def _korb_zustand(self):
+        """Korb-Aktionen nach Zustand und Auswahl: Text, ausgegraut, und welche
+        Knöpfe unter dem Korb überhaupt erscheinen (plus Hinweis)."""
+        if not hasattr(self, "korb"):
+            return
+        p = self.p
+        if not p:
+            self.korb.knoepfe_zeigen([[self.a_neu, self.a_oeffnen]], "Kein Projekt geöffnet.")
+            return
+        sel = self.korb.gewaehlte_teile(gruppen=True)
+        offen_sel = [t for t in sel if t.versatz is None and id(t) not in self.vorschlaege]
+        offen = [t for _, t in p.im_korb() if id(t) not in self.vorschlaege]
+        v_sel = [t for t in sel if id(t) in self.vorschlaege]
+        n_v = len(v_sel) or len(self.vorschlaege)
+        kams = [t for t in sel if not isinstance(t, MasterTeil)]
+        # Passend einfügen: gewählte Clips im Korb, sonst alle
+        self.a_passend.setEnabled(bool(offen_sel or offen))
+        self.a_passend.setIconText(f"Passend einfügen ({len(offen_sel)} gewählt)" if offen_sel
+                                   else f"Alle {len(offen)} im Korb passend einfügen" if len(offen) > 1
+                                   else "Passend einfügen")
+        alle = "" if v_sel else ("alle " if n_v > 1 else "")
+        self.a_vorschlag_ok.setIconText(f"✓ {alle.capitalize()}{n_v} übernehmen" if n_v > 1 else "✓ Übernehmen")
+        self.a_vorschlag_weg.setIconText(f"✗ {alle.capitalize()}{n_v} verwerfen" if n_v > 1 else "✗ Verwerfen")
+        ziele = [self.vorschlaege[id(t)] for t in v_sel] or list(self.vorschlaege.values())
+        self.a_vorschlag_weiter.setEnabled(any(len(liste) > 1 for _, liste, _ in ziele))
+        self.a_analysieren.setEnabled(bool(kams))
+        self.a_analysieren.setIconText(f"Takes suchen ({len(kams)} Clip{'s' if len(kams) > 1 else ''}) …"
+                                       if kams else "Material analysieren …")
+        zeilen = [[self.a_import]]
+        if offen_sel or (offen and not sel):
+            zeilen.append([self.a_passend])
+        if self.vorschlaege:
+            zeilen.append([self.a_vorschlag_ok, self.a_vorschlag_weiter, self.a_vorschlag_weg]
+                          if self.a_vorschlag_weiter.isEnabled() else [self.a_vorschlag_ok, self.a_vorschlag_weg])
+        if kams:
+            zeilen.append([self.a_analysieren])
+        # Hinweis: der nächste sinnvolle Schritt
+        if self.vorschlaege:
+            hinweis = (f"{len(self.vorschlaege)} Vorschlag/Vorschläge – gestrichelt in der Zeitleiste "
+                       "(rot = überlappt). Doppelklick zeigt ihn, N = nächster Treffer.")
+        elif offen_sel:
+            hinweis = f"{len(offen_sel)} gewählte Clip(s) im Korb: per Ton passend einfügen oder beim Ausrichten (A) " \
+                      "in die Spur ziehen. Rechtsklick: mehr."
+        elif sel and all(t.versatz is not None for t in sel):
+            hinweis = "Platziert. Doppelklick springt hin. Verschieben, teilen, entfernen: Modus „Material " \
+                      "ausrichten“ (A), Spur entsperren – oder Rechtsklick."
+        elif offen:
+            hinweis = f"{len(offen)} Clip(s) liegen noch im Korb – „Passend einfügen“ sucht per Ton Plätze. " \
+                      "Clips wählen, um nur diese einzufügen oder nach Takes zu durchsuchen."
+        elif not any(t for k in p.kameras for t in k.teile):
+            hinweis = "Noch keine Kameras – „Material hinzufügen“."
+        else:
+            hinweis = "Alles platziert. Clip wählen für mehr (Rechtsklick)."
+        self.korb.knoepfe_zeigen(zeilen, hinweis)
+
+    def korb_menue(self, t, gruppe):
+        """Rechtsklick im Korb: Einträge (Text, Funktion), None = Trenner,
+        str = ausgegrauter Hinweis. ``t`` None = Spur-Zeile (``gruppe`` = ihre Clips)."""
+        p = self.p
+        if not p:
+            return []
+        if t is None:                                 # Pultton-/Kamera-Zeile
+            aus = []
+            if any(x.versatz is None and id(x) not in self.vorschlaege for x in gruppe):
+                aus.append(("Alle Clips dieser Spur aus dem Korb passend einfügen", self.passend_einfuegen))
+            if any(not isinstance(x, MasterTeil) for x in gruppe):
+                aus.append(("Alle Clips dieser Kamera nach Takes durchsuchen …", self.material_analysieren))
+            return aus
+        aus = []
+        kamera = not isinstance(t, MasterTeil)
+        if id(t) in self.vorschlaege:
+            aus += [("Vorschlag zeigen", lambda: self._teil_zeigen(t)),
+                    ("✓ Vorschlag übernehmen", self.vorschlag_uebernehmen)]
+            if len(self.vorschlaege[id(t)][1]) > 1:
+                aus.append(("Nächster Treffer", self.vorschlag_weiter))
+            aus.append(("✗ Vorschlag verwerfen", self.vorschlag_verwerfen))
+        elif t.versatz is None:
+            aus.append(("Passend einfügen (per Ton)", self.passend_einfuegen))
+            if kamera:
+                aus += [("Takes suchen (Material analysieren) …", self.material_analysieren),
+                        ("Im Schnitteditor teilen …", lambda: self.clip_schnitteditor(t))]
+            aus += [None, ("Aus dem Projekt entfernen", lambda: self.clip_entfernen())]
+        else:
+            aus.append(("Zum Clip springen", lambda: self._teil_zeigen(t)))
+            if kamera:
+                aus.append(("Takes suchen (Material analysieren) …", self.material_analysieren))
+            schluessel = self._spur_schluessel(t)
+            if self.ausrichten and schluessel in self.zeitleiste.entsperrt:
+                aus.append(None)
+                if kamera:
+                    aus.append(("Im Schnitteditor teilen …", lambda: self.clip_schnitteditor(t)))
+                aus += [("Zurück in den Korb", lambda: (self._clip_gewaehlt(t), self.zurueck_in_korb())),
+                        ("Aus dem Projekt entfernen", lambda: self.clip_entfernen(t))]
+            else:
+                aus += [None, "Teilen, in den Korb, entfernen: beim Ausrichten (A) mit entsperrter Spur"]
+        return aus
 
     def _geister(self):
         p = self.p
@@ -1230,7 +1328,8 @@ class Hauptfenster(QMainWindow):
         """Platzierten Kamera-Clip im Schnitteditor (Clip ansehen) teilen – ohne
         Analyse. Die Teil-Clips behalten ihre Lage; danach nur den hinteren
         Teil neu ausrichten."""
-        t = self._clip_pruefen(t, "Schnitteditor")
+        if t is None or t.versatz is not None:        # platziert: nur beim Ausrichten, Spur entsperrt
+            t = self._clip_pruefen(t, "Schnitteditor")
         if not t:
             return
         if isinstance(t, MasterTeil):

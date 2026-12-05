@@ -3,8 +3,11 @@ Kameras, mit Zustand je Clip (im Korb, Vorschlag, platziert) – und das
 Protokoll, in dem jede Aktion eine Zeile bekommt.
 
 Der Korb entscheidet nichts selbst. Er zeigt an und ruft die Aktionen des
-Hauptfensters auf (Passend einfügen, Übernehmen, Verwerfen …). Clips lassen
-sich im Modus „Material ausrichten“ von hier in ihre Spur ziehen.
+Hauptfensters auf (Passend einfügen, Übernehmen, Verwerfen …). Unter dem Baum
+stehen nur die Knöpfe, die im aktuellen Zustand und für die aktuelle Auswahl
+etwas tun, dazu ein Hinweis zum nächsten Schritt; Rechtsklick auf einen Clip
+zeigt, was mit genau diesem Clip geht. Clips lassen sich im Modus „Material
+ausrichten“ von hier in ihre Spur ziehen.
 """
 
 import time
@@ -12,9 +15,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QColor, QDrag
-from PySide6.QtWidgets import (QHBoxLayout, QPlainTextEdit, QProgressBar, QSizePolicy, QTabWidget, QToolButton,
-                               QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QProgressBar, QSizePolicy, QTabWidget,
+                               QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .zeitleiste import MIME, farbe, zeitcode
 
@@ -79,21 +81,18 @@ class Korb(QWidget):
         self.baum.setColumnWidth(0, 190)
         self.baum.setColumnWidth(1, 78)
         self.baum.itemDoubleClicked.connect(self._doppelklick)
+        self.baum.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.baum.customContextMenuRequested.connect(self._kontextmenue)
+        self.baum.itemSelectionChanged.connect(lambda: self.f._aktionen_zustand())
         sv.addWidget(self.baum, 1)
-        f = fenster
-        for zeile in ((f.a_import, f.a_analysieren),
-                      (f.a_passend, f.a_alles_auto),
-                      (f.a_vorschlag_ok, f.a_vorschlag_weiter, f.a_vorschlag_weg),
-                      (f.a_ausrichten, f.a_zurueck_korb), (f.a_drift,)):
-            h = QHBoxLayout()
-            for akt in zeile:
-                b = QToolButton()                     # folgt der Aktion: Text, ausgegraut, gedrückt
-                b.setDefaultAction(akt)
-                b.setToolButtonStyle(Qt.ToolButtonTextOnly)
-                b.setFocusPolicy(Qt.NoFocus)
-                b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-                h.addWidget(b)
-            sv.addLayout(h)
+        self.hinweis = QLabel()
+        self.hinweis.setWordWrap(True)
+        self.hinweis.setStyleSheet("color: #9a9a9a; padding: 2px;")
+        sv.addWidget(self.hinweis)
+        self.knopfbereich = QVBoxLayout()           # wird je nach Zustand neu gefüllt
+        self.knopfbereich.setSpacing(2)
+        sv.addLayout(self.knopfbereich)
+        self._knopf_zeilen = None
         self.reiter.addTab(seite, "Korb")
 
         self.protokoll = QPlainTextEdit()
@@ -177,6 +176,51 @@ class Korb(QWidget):
         if info.get("guete") is not None and methode == "auto":
             text += f", Güte {info['guete']:.1f}"
         return zeitcode(round(t.versatz * fps), fps), text, False
+
+    def knoepfe_zeigen(self, zeilen, hinweis):
+        """Nur die gerade sinnvollen Aktionen als Knöpfe (Zeilen von QActions)."""
+        self.hinweis.setText(hinweis)
+        if zeilen == self._knopf_zeilen:
+            return                                   # Knöpfe folgen ihren Aktionen (Text) ohnehin
+        self._knopf_zeilen = zeilen
+        while self.knopfbereich.count():
+            zeile = self.knopfbereich.takeAt(0).layout()
+            while zeile and zeile.count():
+                w = zeile.takeAt(0).widget()
+                if w:
+                    w.deleteLater()
+        for akte in zeilen:
+            h = QHBoxLayout()
+            for akt in akte:
+                b = QToolButton()                     # folgt der Aktion: Text, ausgegraut, gedrückt
+                b.setDefaultAction(akt)
+                b.setToolButtonStyle(Qt.ToolButtonTextOnly)
+                b.setFocusPolicy(Qt.NoFocus)
+                b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                h.addWidget(b)
+            self.knopfbereich.addLayout(h)
+
+    def _kontextmenue(self, pos):
+        """Rechtsklick: nur, was mit genau diesem Clip (bzw. dieser Spur) geht."""
+        item = self.baum.itemAt(pos)
+        if item is None:
+            return
+        if not item.isSelected():
+            self.baum.clearSelection()
+            item.setSelected(True)
+        menue = QMenu(self)
+        for eintrag in self.f.korb_menue(item.data(0, Qt.UserRole), [item.child(i).data(0, Qt.UserRole)
+                                                                       for i in range(item.childCount())]):
+            if eintrag is None:
+                menue.addSeparator()
+            elif isinstance(eintrag, str):
+                a = menue.addAction(eintrag)          # Hinweis, was sonst noch ginge
+                a.setEnabled(False)
+            else:
+                text, slot = eintrag
+                menue.addAction(text, slot)
+        if not menue.isEmpty():
+            menue.exec(self.baum.viewport().mapToGlobal(pos))
 
     def _doppelklick(self, item, _spalte):
         t = item.data(0, Qt.UserRole)

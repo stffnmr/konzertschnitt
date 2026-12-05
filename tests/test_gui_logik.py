@@ -948,3 +948,35 @@ def test_clip_ansicht_nur_gewaehlter_schnitt(clipansicht):
     d.knoepfe["weg"].click()
     assert d.schnitte == [500, 950]
     d.reject()
+
+
+def test_korb_zeigt_nur_moegliche_aktionen(fenster):
+    from PySide6.QtCore import Qt
+    f = fenster
+    korb = f.korb
+
+    def knoepfe():
+        return [[a.iconText() for a in zeile] for zeile in korb._knopf_zeilen]
+    f.korb.aktualisieren()
+    assert knoepfe() == [[f.a_import.iconText()]]               # alles platziert: nur „Material …“
+    assert "Alles platziert" in korb.hinweis.text()
+    h1, h2 = f.p.kamera("Hand").teile
+    f.p.platzieren(h2, None)
+    f.p.platzieren(f.p.kamera("Seite").teile[0], None)
+    korb.aktualisieren()
+    assert knoepfe()[1] == ["Alle 2 im Korb passend einfügen"] and "noch im Korb" in korb.hinweis.text()
+    item = next(korb.baum.topLevelItem(i).child(j) for i in range(korb.baum.topLevelItemCount())
+                for j in range(korb.baum.topLevelItem(i).childCount())
+                if korb.baum.topLevelItem(i).child(j).data(0, Qt.UserRole) is h2)
+    item.setSelected(True)
+    assert knoepfe()[1:] == [["Passend einfügen (1 gewählt)"], ["Takes suchen (1 Clip) …"]]
+    korb.baum.clearSelection()
+    texte = [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
+    assert "Zum Clip springen" in texte and "Zurück in den Korb" not in texte      # nicht beim Ausrichten
+    assert any(isinstance(e, str) for e in f.korb_menue(h1, []))               # Hinweis, wo es geht
+    f.ausrichten_setzen(True)
+    f._sperre("Hand")
+    texte = [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
+    assert "Zurück in den Korb" in texte and "Im Schnitteditor teilen …" in texte
+    texte = [e[0] for e in f.korb_menue(h2, []) if isinstance(e, tuple)]
+    assert texte[0] == "Passend einfügen (per Ton)" and "Aus dem Projekt entfernen" in texte
