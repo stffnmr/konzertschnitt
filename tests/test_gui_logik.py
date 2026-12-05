@@ -958,7 +958,8 @@ def test_korb_zeigt_nur_moegliche_aktionen(fenster):
     f.p.platzieren(h2, None)
     f.p.platzieren(f.p.kamera("Seite").teile[0], None)
     korb.aktualisieren()
-    assert knoepfe()[1] == ["Alle 2 im Korb passend einfügen"] and "noch im Korb" in korb.hinweis.text()
+    assert knoepfe()[1] == ["Alle 2 im Korb passend einfügen", "Schritt für Schritt einfügen"]
+    assert "noch im Korb" in korb.hinweis.text()
     item = next(korb.baum.topLevelItem(i).child(j) for i in range(korb.baum.topLevelItemCount())
                 for j in range(korb.baum.topLevelItem(i).childCount())
                 if korb.baum.topLevelItem(i).child(j).data(0, Qt.UserRole) is h2)
@@ -1205,7 +1206,7 @@ def test_schritt_fuer_schritt_einfuegen(fenster):
     f.korb.auswaehlen(stuecke)
     f.schrittweise_einfuegen()
     _warten(f)
-    erstes = f._schritt["aktuell"]
+    erstes = f._runde["aktuell"]
     assert erstes is not None and erstes.sync.get("vorlaeufig")
     assert sum(t.versatz is not None for t in stuecke) == 1                 # nur einer liegt
     assert erstes.versatz == pytest.approx(soll[id(erstes)], abs=0.002)
@@ -1213,15 +1214,15 @@ def test_schritt_fuer_schritt_einfuegen(fenster):
     f.vorschlag_uebernehmen()                                               # ✓ → nächster Schritt
     QtWidgets.QApplication.processEvents()
     _warten(f)
-    zweites = f._schritt["aktuell"]
+    zweites = f._runde["aktuell"]
     assert zweites is not None and zweites is not erstes
     assert zweites.versatz == pytest.approx(soll[id(zweites)], abs=0.002)
     f.korb.auswaehlen([zweites])
     f.vorschlag_verwerfen()                                                 # ✗ → bleibt im Korb
     QtWidgets.QApplication.processEvents()
     _warten(f)
-    drittes = f._schritt["aktuell"] if f._schritt else None
+    drittes = f._runde["aktuell"] if f._runde else None
     assert zweites.versatz is None
     if drittes is not None:
         f.esc()                                                             # Esc beendet die Runde
-    assert f._schritt is None and "Schritt für Schritt beendet" in f.korb.protokoll.toPlainText()
+    assert f._runde is None and "Schritt für Schritt beendet" in f.korb.protokoll.toPlainText()

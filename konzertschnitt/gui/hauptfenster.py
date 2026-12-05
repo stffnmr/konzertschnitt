@@ -67,7 +67,7 @@ class Hauptfenster(QMainWindow):
         self._aenderungen = 0          # zählt Bearbeitungen (für Hintergrundaufgaben an Kopien)
         self._ticks = 0
         self.vorschlaege = {}          # id(Teil) → (Teil, [SyncErgebnis], gewählter Index)
-        self._schritt = None           # „Schritt für Schritt einfügen“: offene Clips, aktueller, Zähler, Ton-Cache
+        self._runde = None           # „Schritt für Schritt einfügen“: offene Clips, aktueller, Zähler, Ton-Cache
         self.ausrichten = False        # Modus „Material ausrichten“
         self._vorschau_veraltet = False
         self.einstellungen = QSettings("konzertschnitt", "konzertschnitt")
@@ -247,7 +247,7 @@ class Hauptfenster(QMainWindow):
         if self.trimmen:
             teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Anfasser ziehen, ←/→ verschiebt den gewählten Schnitt, "
                           "↑/↓ anderer Schnitt, Leertaste = ansehen · Esc beendet"))
-        st = getattr(self, "_schritt", None)
+        st = getattr(self, "_runde", None)
         if st:
             aktuell = st.get("aktuell")
             teile.append(("#2f6fa0", f"SCHRITT FÜR SCHRITT – {st['fertig']} bestätigt, "
@@ -691,7 +691,7 @@ class Hauptfenster(QMainWindow):
             self.rueck, self.vor = [], []
         self.vorschlaege = {}
         self._vorschlaege_abgleichen()
-        if self._schritt:
+        if self._runde:
             self._schritt_ende("neues Projekt")
         self._kameras_einrichten()
         self.zeitleiste.projekt_setzen(p, self.zeitleiste.env)
@@ -963,7 +963,7 @@ class Hauptfenster(QMainWindow):
                                        if kams else "Material analysieren …")
         zeilen = [[self.a_import]]
         kam_offen = [t for t in (offen_sel or ([] if sel else offen)) if not isinstance(t, MasterTeil)]
-        self.a_schrittweise.setEnabled(bool(kam_offen) and not self._schritt)
+        self.a_schrittweise.setEnabled(bool(kam_offen) and not self._runde)
         if offen_sel or (offen and not sel):
             zeilen.append([self.a_passend, self.a_schrittweise] if len(kam_offen) > 1 else [self.a_passend])
         if self.vorschlaege:
@@ -1348,14 +1348,14 @@ class Hauptfenster(QMainWindow):
         if not teile:
             self.statusBar().showMessage("Schritt für Schritt: keine Kamera-Clips im Korb", 4000)
             return
-        self._schritt = {"offen": teile, "aus": set(), "aktuell": None, "fertig": 0, "cache": {}}
+        self._runde = {"offen": teile, "aus": set(), "aktuell": None, "fertig": 0, "cache": {}}
         self.dock.show()
         self.protokoll(f"Schritt für Schritt einfügen: {len(teile)} Clip(s) – der sicherste zuerst")
         self._modus_anzeigen()
         self._schritt_suchen()
 
     def _schritt_suchen(self):
-        st = self._schritt
+        st = self._runde
         if not st or not self.p:
             return
         p = self.p
@@ -1387,7 +1387,7 @@ class Hauptfenster(QMainWindow):
 
         def danach(daten):
             kopie, rueck, erg = daten
-            if self.p is not p or self._schritt is not st:
+            if self.p is not p or self._runde is not st:
                 return
             if kopie.master.geschrieben != p.master.geschrieben and kopie.master_stand() == p.master_stand():
                 for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
@@ -1425,7 +1425,7 @@ class Hauptfenster(QMainWindow):
 
     def _schritt_entschieden(self, teile, bestaetigt):
         """✓/✗ beim gerade vorgeschlagenen Clip → nächster Schritt."""
-        st = self._schritt
+        st = self._runde
         if not st or st.get("aktuell") is None or not any(t is st["aktuell"] for t in teile):
             return
         if bestaetigt:
@@ -1436,10 +1436,10 @@ class Hauptfenster(QMainWindow):
         QTimer.singleShot(0, self._schritt_suchen)
 
     def _schritt_ende(self, grund):
-        st = self._schritt
+        st = self._runde
         if not st:
             return
-        self._schritt = None                          # gibt den dekodierten Ton frei
+        self._runde = None                          # gibt den dekodierten Ton frei
         rest = sum(1 for t in st["offen"] if t.versatz is None)
         self.protokoll(f"Schritt für Schritt beendet ({grund}): {st['fertig']} bestätigt, {len(st['aus'])} verworfen, "
                        f"{rest} liegen im Korb")
@@ -2504,7 +2504,7 @@ class Hauptfenster(QMainWindow):
         z = self.zeitleiste
         if z.abbrechen():
             self.statusBar().showMessage("Abgebrochen", 2000)
-        elif self._schritt:
+        elif self._runde:
             self._schritt_ende("mit Esc beendet")
         elif z.auswahl:
             z.auswahl = None
@@ -2619,7 +2619,7 @@ class Hauptfenster(QMainWindow):
                 [(k.name, t.datei, t.beginn, t.frames, t.versatz) for k in p.kameras for t in k.teile])
 
     def _herstellen(self, z):
-        if self._schritt:                              # Clips sind danach Kopien – Runde neu starten
+        if self._runde:                              # Clips sind danach Kopien – Runde neu starten
             self._schritt_ende("durch Rückgängig beendet – bei Bedarf neu starten")
         vorher_lagen, vorher_namen = self._lagen(), [k.name for k in self.p.kameras]
         for k in ZUSTAND:
