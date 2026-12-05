@@ -1226,3 +1226,19 @@ def test_schritt_fuer_schritt_einfuegen(fenster):
     if drittes is not None:
         f.esc()                                                             # Esc beendet die Runde
     assert f._runde is None and "Schritt für Schritt beendet" in f.korb.protokoll.toPlainText()
+
+
+def test_korb_laenge_und_sortieren(fenster):
+    from PySide6.QtCore import Qt
+    f = fenster
+    for k in f.p.kameras:
+        for t in k.teile:
+            f.p.platzieren(t, None)
+    f.korb.aktualisieren()
+    b = f.korb.baum
+    assert b.headerItem().text(1) == "Länge"
+    hand = next(b.topLevelItem(i) for i in range(b.topLevelItemCount()) if b.topLevelItem(i).text(0) == "Hand")
+    assert [hand.child(j).text(1) for j in range(hand.childCount())] == ["1:05", "1:06"]
+    b.sortByColumn(1, Qt.DescendingOrder)                   # lange Stücke zuerst
+    assert [hand.child(j).text(1) for j in range(hand.childCount())] == ["1:06", "1:05"]
+    assert [b.topLevelItem(i).text(0) for i in range(b.topLevelItemCount())][:2] == ["Pultton", "Hand"]
