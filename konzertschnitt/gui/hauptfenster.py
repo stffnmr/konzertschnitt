@@ -84,9 +84,25 @@ class Hauptfenster(QMainWindow):
         dock = QDockWidget("Material", self)
         dock.setObjectName("material")
         dock.setWidget(self.korb)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable |
+                         QDockWidget.DockWidgetClosable)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self.resizeDocks([dock], [420], Qt.Horizontal)
+        self.dock = dock
+        # Seitenleiste ein/aus: beim Schneiden voller Platz für Monitore und Zeitleiste
+        self.a_seitenleiste = dock.toggleViewAction()
+        self.a_seitenleiste.setText("&Seitenleiste (Material, Protokoll, Aufgaben)")
+        self.a_seitenleiste.setIconText("Seitenleiste")
+        self.a_seitenleiste.setShortcut(QKeySequence("F9"))
+        self.a_seitenleiste.setToolTip("Seitenleiste ein/aus (F9)")
+        self.addAction(self.a_seitenleiste)
+        self._menue_ansicht.addSeparator()
+        self._menue_ansicht.addAction(self.a_seitenleiste)
+        self.leiste.addSeparator()
+        self.leiste.addAction(self.a_seitenleiste)
+        self.a_seitenleiste.triggered.connect(self._seitenleiste_gemerkt)
+        if not self.einstellungen.value("seitenleiste", True, type=bool):
+            dock.hide()
         self.korb.teilGewaehlt.connect(self._teil_zeigen)
         self._huellkurveFertig.connect(self._huellkurve_da)
         unten = QWidget()
@@ -186,6 +202,9 @@ class Hauptfenster(QMainWindow):
         self.menuBar().setCornerWidget(leiste, Qt.TopRightCorner)
         leiste.setVisible(False)
         self._fk_leiste = leiste
+
+    def _seitenleiste_gemerkt(self, an):
+        self.einstellungen.setValue("seitenleiste", bool(an))
 
     def vollbild_setzen(self, an):
         an = bool(an)
@@ -404,6 +423,7 @@ class Hauptfenster(QMainWindow):
         for x in (self.a_pruefen, self.a_proxy):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
+        self._menue_ansicht = m
         for x in (self.a_mosaik, self.a_spur, self.a_tab, self.a_quelle_an, None, self.a_vorschau_modus, None,
                   self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles, None, self.a_vollbild):
             m.addSeparator() if x is None else m.addAction(x)
@@ -592,6 +612,7 @@ class Hauptfenster(QMainWindow):
         if not self.p:
             self.neu_dialog()
             return
+        self.dock.show()                              # Korb zeigt, wo das Material landet
         d = ImportDialog(self, self.p)
         if d.exec() != QDialog.Accepted:
             return
@@ -782,6 +803,7 @@ class Hauptfenster(QMainWindow):
             return
         if not automatisch:
             self.protokoll(f"Passend einfügen: suche Plätze für {len(teile)} Clip(s) …")
+        self.dock.show()                              # Vorschläge und ihre Knöpfe stehen im Korb
         self.vorschau_aktualisieren()          # Pultton ggf. zuerst schreiben – diese Aufgabe wartet darauf
 
         def vorbereiten():

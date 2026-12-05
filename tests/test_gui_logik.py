@@ -1124,3 +1124,15 @@ def test_vorlaeufige_vorschlaege_ueberstehen_neues_oeffnen(fenster):
     assert round(st.versatz * 25) == v and id(st) in f.vorschlaege and id(st) in f.zeitleiste.vorlaeufig
     f.vorschlag_uebernehmen()
     assert "vorlaeufig" not in st.sync and not f.vorschlaege
+
+
+def test_seitenleiste_ausblenden(sichtbar):
+    f = sichtbar
+    assert f.dock.isVisible()
+    breite = f.zeitleiste.width()
+    f.a_seitenleiste.trigger()                              # F9
+    QtWidgets.QApplication.processEvents()
+    assert not f.dock.isVisible() and f.zeitleiste.width() > breite
+    f.a_seitenleiste.trigger()
+    QtWidgets.QApplication.processEvents()
+    assert f.dock.isVisible()
