@@ -921,3 +921,30 @@ def test_platzierten_clip_im_schnitteditor_teilen(fenster, monkeypatch):
     assert "im Schnitteditor geteilt" in f.korb.protokoll.toPlainText()
     f.rueckgaengig()
     assert len(f.p.kamera("Hand").teile) == 2
+
+
+def test_clip_ansicht_nur_gewaehlter_schnitt(clipansicht):
+    """Entf/„Nicht schneiden“ nur mit Auswahl; erster Klick wählt, erst der gewählte lässt sich ziehen."""
+    from PySide6.QtCore import Qt
+    d = clipansicht([[500, "Ton springt", True, True], [900, "Bildwechsel", True, False]])
+    l = d.leiste
+    assert not d.knoepfe["weg"].isEnabled() and d.knoepfe["schnitt"].text() == "✂ Neuer Schnitt hier"
+    d.springen(500)                                   # Abspielkopf genau auf einem Schnitt – aber nicht gewählt
+    _taste(d, Qt.Key_Delete)
+    assert d.schnitte == [500, 900]
+    l.zoom_setzen(2.0, 700)
+    griff_y = l.LINEAL + l.GRIFF / 2
+    _maus(l, "druck", l._x(900), griff_y)            # nicht gewählt: Ziehen wählt nur
+    _maus(l, "zug", l._x(950), griff_y)
+    _maus(l, "los", l._x(950), griff_y)
+    assert d.schnitte == [500, 900] and l.aktiv == 1
+    assert d.knoepfe["weg"].isEnabled() and d.knoepfe["schnitt"].text() == "✂ Gewählten hierher"
+    _maus(l, "druck", l._x(900), griff_y)            # jetzt gewählt: zieht
+    _maus(l, "zug", l._x(950), griff_y)
+    _maus(l, "los", l._x(950), griff_y)
+    assert d.schnitte == [500, 950]
+    d.knoepfe["weg"].click()
+    assert d.schnitte == [500] and d.knoepfe["weg"].text() == "✓ Doch schneiden"
+    d.knoepfe["weg"].click()
+    assert d.schnitte == [500, 950]
+    d.reject()

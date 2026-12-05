@@ -137,9 +137,12 @@ class ClipAnsicht(QDialog):
 
     ``eintraege``: [[frame, grund, an, sicher]] – an = wird geschnitten,
     sicher = von der Analyse bestätigt. Abgewählte Vorschläge bleiben
-    gestrichelt sichtbar und lassen sich mit C wieder einschalten.
-    Schnitte bewegen sich nur über ihre Anfasser in der Griffleiste; ein
-    Klick ins Lineal oder in die Wellenform setzt nur den Abspielkopf.
+    gestrichelt sichtbar und lassen sich wieder einschalten.
+
+    Bearbeitet wird immer nur der **gewählte** Schnitt: Anfasser anklicken
+    (oder ↑/↓) wählt ihn. Erst ein gewählter Anfasser lässt sich ziehen;
+    „Nicht schneiden“/Entf wirkt nur auf ihn und ist sonst grau. Ein Klick ins
+    Lineal oder in die Wellenform setzt nur den Abspielkopf.
     """
 
     def __init__(self, projekt, teil, eintraege, parent=None):
@@ -182,10 +185,10 @@ class ClipAnsicht(QDialog):
         h.addSpacing(8)
         h.addWidget(self.zeit)
         h.addSpacing(12)
-        knopf("schnitt", "✂ Schnitt hier", "C: gewählten Schnitt/Vorschlag an den Abspielkopf holen und "
-              "einschalten – ohne Auswahl einen neuen setzen", self.schnitt_hier, 90)
-        knopf("weg", "✗ Nicht schneiden", "Entf: gewählten Schnitt abwählen (Vorschläge bleiben gestrichelt "
-              "sichtbar, eigene verschwinden)", self.schnitt_weg, 90)
+        knopf("schnitt", "✂ Neuer Schnitt hier", "C: ohne Auswahl einen neuen Schnitt am Abspielkopf setzen, "
+              "mit Auswahl den gewählten Schnitt an den Abspielkopf holen", self.schnitt_hier, 150)
+        knopf("weg", "✗ Nicht schneiden", "Entf: gewählten Schnitt abwählen bzw. wieder einschalten – "
+              "nur mit Auswahl (Anfasser anklicken)", self.schnitt_weg, 150)
         h.addStretch()
         h.addWidget(QLabel("Zoom"))
         knopf("zoom_raus", "−", "Herauszoomen (−)", lambda: self.leiste.zoomen(1 / 2))
@@ -203,7 +206,8 @@ class ClipAnsicht(QDialog):
         self.info = QLabel()                          # Farbe aus der Palette (hell und dunkel lesbar)
         v.addWidget(self.info)
         hilfe = QLabel("Leertaste: Abspielen · ←/→: 1 Bild (Umschalt 5, Alt 1 s) · ↑/↓: voriger/nächster Schnitt · "
-                       "C: Schnitt hier · Entf: nicht schneiden · Anfasser oben ziehen: Schnitt verschieben · "
+                       "Anfasser anklicken: Schnitt wählen (gelb), gewählten ziehen: verschieben · C: neuer bzw. "
+                       "gewählter Schnitt hierher · Entf: gewählten nicht schneiden · Esc: Auswahl aufheben · "
                        "Klick ins Lineal/in die Welle: nur Abspielkopf · +/−/Z/Strg+0 oder Strg+Mausrad: Zoom · "
                        "Mausrad: verschieben")
         hilfe.setWordWrap(True)
@@ -292,16 +296,17 @@ class ClipAnsicht(QDialog):
         self._ordnen(pos)
 
     def schnitt_weg(self):
+        """Nur der gewählte Schnitt: eigener → löschen; Vorschlag → abwählen bzw.
+        (schon abgewählt) wieder einschalten."""
         i = self.leiste.aktiv
-        if i is None:
-            i = next((i for i, e in enumerate(self.eintraege) if e[0] == self.leiste.position), None)
-        if i is None:
+        if i is None or i >= len(self.eintraege):
+            self.info.setText("Erst einen Schnitt wählen: Anfasser anklicken oder ↑/↓")
             return
         if self.eintraege[i][1] == "von Hand gesetzt":
             del self.eintraege[i]
             self.leiste.aktiv = None
         else:
-            self.eintraege[i][2] = False          # Vorschlag bleibt gestrichelt sichtbar
+            self.eintraege[i][2] = not self.eintraege[i][2]   # Vorschlag bleibt gestrichelt sichtbar
         self.leiste.update()
         self._anzeigen()
 
@@ -327,6 +332,13 @@ class ClipAnsicht(QDialog):
 
     def _anzeigen(self):
         self.knoepfe["play"].setText("⏸" if self.player.spielt else "▶")
+        i = self.leiste.aktiv
+        gewaehlt = self.eintraege[i] if i is not None and i < len(self.eintraege) else None
+        self.knoepfe["schnitt"].setText("✂ Gewählten hierher" if gewaehlt else "✂ Neuer Schnitt hier")
+        weg = self.knoepfe["weg"]
+        weg.setEnabled(gewaehlt is not None)
+        weg.setText("✗ Nicht schneiden" if not gewaehlt else "✗ Schnitt löschen" if gewaehlt[1] == "von Hand gesetzt"
+                    else "✗ Nicht schneiden" if gewaehlt[2] else "✓ Doch schneiden")
         self.zeit.setText(f"{zeitcode(self.leiste.position, self.fps)} / {zeitcode(self.teil.frames, self.fps)}")
         an = len(self.schnitte)
         text = f"{an} Schnitt(e) → {an + 1} Teil-Clips"
@@ -541,7 +553,9 @@ class ClipLeiste(QWidget):
                 continue
             aktiv = i == self.aktiv
             farbe = QColor("#ffd200" if aktiv else "#e8e8e8" if sicher else "#ff9a30")
-            g.setPen(QPen(farbe, 2 if aktiv else 1, Qt.SolidLine if an else Qt.DashLine))
+            if aktiv:                                   # gewählter Schnitt: Rahmen um den Anfasser
+                g.fillRect(QRectF(x - 11, L, 22, G), QColor("#5a4a00"))
+            g.setPen(QPen(farbe, 3 if aktiv else 1, Qt.SolidLine if an else Qt.DashLine))
             g.drawLine(QPointF(x, y0), QPointF(x, y0 + hh))
             g.setPen(QPen(QColor("#000") if an else farbe, 1))
             g.setBrush(farbe if an else Qt.NoBrush)
@@ -553,8 +567,8 @@ class ClipLeiste(QWidget):
         g.drawLine(QPointF(x, 0), QPointF(x, y0 + hh))
         g.setPen(QColor("#aaa"))
         g.drawText(QRectF(self.RAND, h - 13, b, 12), Qt.AlignLeft,
-                   "durchgezogen = wird geschnitten · gestrichelt = abgewählt · orange = unsicher · "
-                   "Anfasser oben ziehen = Schnitt verschieben")
+                   "durchgezogen = wird geschnitten · gestrichelt = abgewählt · orange = unsicher · gelb = gewählt · "
+                   "Anfasser anklicken = wählen, gewählten ziehen = verschieben")
 
     def _anfasser(self, x):
         nah = [(abs(self._x(f) - x), i) for i, (f, *_r) in enumerate(self.a.eintraege)]
@@ -567,9 +581,13 @@ class ClipLeiste(QWidget):
             self._ziehen = ("schieben", x, self.links)
             return
         if self.LINEAL <= y < self.LINEAL + self.GRIFF and (i := self._anfasser(x)) is not None:
-            # Anfasser: wählen und zum Schnitt springen; bewegt wird erst nach der Totzone
-            self.aktiv = i
-            self._ziehen = ("anfasser", i, x, False)
+            if i == self.aktiv:
+                # schon gewählt: ziehen (erst nach der Totzone)
+                self._ziehen = ("anfasser", i, x, False)
+            else:
+                # erster Klick wählt nur und springt hin – verschoben wird nichts
+                self.aktiv = i
+                self._ziehen = ("gewaehlt",)
             self.positionGewaehlt.emit(self.a.eintraege[i][0])
         else:
             # Lineal oder Welle: nur der Abspielkopf
@@ -582,8 +600,11 @@ class ClipLeiste(QWidget):
     def mouseMoveEvent(self, e):
         x, y = e.position().x(), e.position().y()
         if self._ziehen is None:
-            ueber = self.LINEAL <= y < self.LINEAL + self.GRIFF and self._anfasser(x) is not None
-            self.setCursor(Qt.SizeHorCursor if ueber else Qt.ArrowCursor)
+            i = self._anfasser(x) if self.LINEAL <= y < self.LINEAL + self.GRIFF else None
+            self.setCursor(Qt.SizeHorCursor if i is not None and i == self.aktiv
+                           else Qt.PointingHandCursor if i is not None else Qt.ArrowCursor)
+            return
+        if self._ziehen[0] == "gewaehlt":
             return
         art = self._ziehen[0]
         if art == "schieben":
