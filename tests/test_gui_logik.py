@@ -1190,3 +1190,38 @@ def test_vorschau_fuer_clips_im_korb(fenster, monkeypatch):
     f.rueckgaengig()
     assert len(f.p.kamera("Hand").teile) == 2
     d.close()
+
+
+def test_schritt_fuer_schritt_einfuegen(fenster):
+    """Geteilte Aufnahme im Korb: immer nur ein Stück liegt vorläufig; nach ✓/✗ kommt das nächste."""
+    from konzertschnitt import analyse
+    f = fenster
+    k = f.p.kamera("Stativ")
+    stuecke = analyse.teilen(f.p, k, k.teile[0], [1000, 2000])
+    soll = {id(t): t.versatz for t in stuecke}
+    for t in stuecke:
+        f.p.platzieren(t, None)
+    f.korb.aktualisieren()
+    f.korb.auswaehlen(stuecke)
+    f.schrittweise_einfuegen()
+    _warten(f)
+    erstes = f._schritt["aktuell"]
+    assert erstes is not None and erstes.sync.get("vorlaeufig")
+    assert sum(t.versatz is not None for t in stuecke) == 1                 # nur einer liegt
+    assert erstes.versatz == pytest.approx(soll[id(erstes)], abs=0.002)
+    f.korb.auswaehlen([erstes])
+    f.vorschlag_uebernehmen()                                               # ✓ → nächster Schritt
+    QtWidgets.QApplication.processEvents()
+    _warten(f)
+    zweites = f._schritt["aktuell"]
+    assert zweites is not None and zweites is not erstes
+    assert zweites.versatz == pytest.approx(soll[id(zweites)], abs=0.002)
+    f.korb.auswaehlen([zweites])
+    f.vorschlag_verwerfen()                                                 # ✗ → bleibt im Korb
+    QtWidgets.QApplication.processEvents()
+    _warten(f)
+    drittes = f._schritt["aktuell"] if f._schritt else None
+    assert zweites.versatz is None
+    if drittes is not None:
+        f.esc()                                                             # Esc beendet die Runde
+    assert f._schritt is None and "Schritt für Schritt beendet" in f.korb.protokoll.toPlainText()

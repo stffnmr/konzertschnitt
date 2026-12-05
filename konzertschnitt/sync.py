@@ -272,15 +272,18 @@ def master_noetig(projekt):
     return projekt.master_veraltet and any(t.versatz is not None for t in projekt.master.teile)
 
 
-def vorschlaege(projekt, teile, meldung=print, fortschritt=None):
+def vorschlaege(projekt, teile, meldung=print, fortschritt=None, master=None, lager=None):
     """Kandidaten für Kamerateile im Korb: {id(teil): [SyncErgebnis …]}.
-    Schreibt vorher den Pultton, falls er veraltet ist."""
-    if master_noetig(projekt):
-        master_schreiben(projekt, meldung)
-    meldung(f"Pultton dekodieren: {Path(projekt.master.datei).name}")
-    master = MasterTon(projekt.datei(projekt.master.datei))
-    _huellkurve_speichern(projekt, master.env)
-    lager = TonLager(projekt)
+    Schreibt vorher den Pultton, falls er veraltet ist. ``master``/``lager``:
+    schon dekodierter Pultton bzw. Kameraton (Schritt für Schritt – spart das
+    erneute Dekodieren; der Aufrufer sorgt dafür, dass der Pultton passt)."""
+    if master is None:
+        if master_noetig(projekt):
+            master_schreiben(projekt, meldung)
+        meldung(f"Pultton dekodieren: {Path(projekt.master.datei).name}")
+        master = MasterTon(projekt.datei(projekt.master.datei))
+        _huellkurve_speichern(projekt, master.env)
+    lager = lager or TonLager(projekt)
     fps = float(projekt.fps)
     aus = {}
     for n, t in enumerate(teile):

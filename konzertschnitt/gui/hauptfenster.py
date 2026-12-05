@@ -67,6 +67,7 @@ class Hauptfenster(QMainWindow):
         self._aenderungen = 0          # zählt Bearbeitungen (für Hintergrundaufgaben an Kopien)
         self._ticks = 0
         self.vorschlaege = {}          # id(Teil) → (Teil, [SyncErgebnis], gewählter Index)
+        self._schritt = None           # „Schritt für Schritt einfügen“: offene Clips, aktueller, Zähler, Ton-Cache
         self.ausrichten = False        # Modus „Material ausrichten“
         self._vorschau_veraltet = False
         self.einstellungen = QSettings("konzertschnitt", "konzertschnitt")
@@ -246,6 +247,13 @@ class Hauptfenster(QMainWindow):
         if self.trimmen:
             teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Anfasser ziehen, ←/→ verschiebt den gewählten Schnitt, "
                           "↑/↓ anderer Schnitt, Leertaste = ansehen · Esc beendet"))
+        st = getattr(self, "_schritt", None)
+        if st:
+            aktuell = st.get("aktuell")
+            teile.append(("#2f6fa0", f"SCHRITT FÜR SCHRITT – {st['fertig']} bestätigt, "
+                          f"{len(st['aus'])} verworfen · "
+                          + (f"jetzt: {self._teil_name(aktuell)} – ansehen, dann ✓ Strg+Enter / ✗ verwerfen / N"
+                             if aktuell is not None else "suche den nächsten …") + " · Esc beendet"))
         if self.ausrichten:
             teile.append(("#c06010", "MATERIAL AUSRICHTEN – Clips ziehen, ←/→, Ränder ziehen · Rechtsklick: neu "
                           "einmessen, teilen, … · Entf = zurück in den Korb · Esc beendet"))
@@ -360,6 +368,10 @@ class Hauptfenster(QMainWindow):
 
         self.a_passend = a("&Passend einfügen", self.passend_einfuegen, "Ctrl+P",
                            "Für die gewählten Clips im Korb (sonst alle) per Ton Plätze vorschlagen")
+        self.a_schrittweise = a("&Schritt für Schritt einfügen", self.schrittweise_einfuegen,
+                                tip="Gewählte (sonst alle) Kamera-Clips im Korb einzeln: der sicherste kommt vorläufig in "
+                                    "die Spur, du bestätigst oder verwirfst, dann wird mit engerem Rahmen weitergesucht")
+        self.a_schrittweise.setIconText("Schritt für Schritt einfügen")
         self.a_alles_auto = a("Korb: sichere Treffer sofort &platzieren …", self.alles_automatisch,
                               tip="Für jeden Clip im Korb wird der beste sichere Ton-Treffer ohne einzelne "
                                   "Nachfrage übernommen; unsichere bleiben im Korb (steht im Protokoll)")
@@ -413,7 +425,8 @@ class Hauptfenster(QMainWindow):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
         for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
-                  self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb,
+                  self.a_vorschlag_weg, self.a_schrittweise, self.a_alles_auto, None, self.a_ausrichten,
+                  self.a_zurueck_korb,
                   self.a_clip_einmessen, self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
@@ -678,6 +691,8 @@ class Hauptfenster(QMainWindow):
             self.rueck, self.vor = [], []
         self.vorschlaege = {}
         self._vorschlaege_abgleichen()
+        if self._schritt:
+            self._schritt_ende("neues Projekt")
         self._kameras_einrichten()
         self.zeitleiste.projekt_setzen(p, self.zeitleiste.env)
         self._titel()
@@ -947,8 +962,10 @@ class Hauptfenster(QMainWindow):
         self.a_analysieren.setIconText(f"Takes suchen ({len(kams)} Clip{'s' if len(kams) > 1 else ''}) …"
                                        if kams else "Material analysieren …")
         zeilen = [[self.a_import]]
+        kam_offen = [t for t in (offen_sel or ([] if sel else offen)) if not isinstance(t, MasterTeil)]
+        self.a_schrittweise.setEnabled(bool(kam_offen) and not self._schritt)
         if offen_sel or (offen and not sel):
-            zeilen.append([self.a_passend])
+            zeilen.append([self.a_passend, self.a_schrittweise] if len(kam_offen) > 1 else [self.a_passend])
         if self.vorschlaege:
             zeilen.append([self.a_vorschlag_ok, self.a_vorschlag_weiter, self.a_vorschlag_weg]
                           if self.a_vorschlag_weiter.isEnabled() else [self.a_vorschlag_ok, self.a_vorschlag_weg])
@@ -984,6 +1001,8 @@ class Hauptfenster(QMainWindow):
             aus = []
             if any(x.versatz is None and id(x) not in self.vorschlaege for x in gruppe):
                 aus.append(("Alle Clips dieser Spur aus dem Korb passend einfügen", self.passend_einfuegen))
+                if sum(1 for x in gruppe if x.versatz is None and not isinstance(x, MasterTeil)) > 1:
+                    aus.append(("Clips dieser Kamera Schritt für Schritt einfügen …", self.schrittweise_einfuegen))
             if any(not isinstance(x, MasterTeil) for x in gruppe):
                 aus.append(("Alle Clips dieser Kamera nach Takes durchsuchen …", self.material_analysieren))
             return aus
@@ -1204,7 +1223,9 @@ class Hauptfenster(QMainWindow):
             return
         fps = float(self.p.fps)
         gemerkt = False
+        entschieden = []
         for t, liste, i in self._alle_bestaetigen("übernehmen"):
+            entschieden.append(t)
             del self.vorschlaege[id(t)]
             if not liste:
                 continue
@@ -1224,6 +1245,7 @@ class Hauptfenster(QMainWindow):
             self.protokoll(f"Platziert: {self._teil_name(t)} bei {zeitcode(round(t.versatz * fps), fps)}"
                            + (f" – Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
         self._material_geaendert()
+        self._schritt_entschieden(entschieden, bestaetigt=True)
 
     # ---------- vorläufig abgelegte Vorschläge ----------
 
@@ -1296,7 +1318,9 @@ class Hauptfenster(QMainWindow):
 
     def vorschlag_verwerfen(self):
         gemerkt = False
+        entschieden = []
         for t, _, _ in self._alle_bestaetigen("verwerfen"):
+            entschieden.append(t)
             del self.vorschlaege[id(t)]
             if self._ist_vorlaeufig(t):                # vorläufig abgelegt → zurück in den Korb
                 if not gemerkt:
@@ -1306,6 +1330,120 @@ class Hauptfenster(QMainWindow):
                 self._info(t).pop("vorlaeufig", None)
             self.protokoll(f"Vorschlag verworfen: {self._teil_name(t)} – liegt im Korb")
         self._material_geaendert()
+        self._schritt_entschieden(entschieden, bestaetigt=False)
+
+    # ---------- Schritt für Schritt einfügen ----------
+
+    def schrittweise_einfuegen(self):
+        """Kamera-Clips im Korb einzeln einfügen: Immer nur der sicherste Treffer
+        kommt vorläufig in die Spur. Nach ✓ oder ✗ wird für den Rest neu
+        gesucht – jetzt mit dem engeren Rahmen, den die bestätigten Clips
+        derselben Kamera vorgeben. Pultton und Kameraton bleiben dafür
+        dekodiert im Speicher, bis die Runde endet."""
+        if not self.p:
+            return
+        teile = [t for t in self.korb.gewaehlte_teile(gruppen=True)
+                 if t.versatz is None and not isinstance(t, MasterTeil)]
+        teile = teile or [t for k, t in self.p.im_korb() if k is not None]
+        if not teile:
+            self.statusBar().showMessage("Schritt für Schritt: keine Kamera-Clips im Korb", 4000)
+            return
+        self._schritt = {"offen": teile, "aus": set(), "aktuell": None, "fertig": 0, "cache": {}}
+        self.dock.show()
+        self.protokoll(f"Schritt für Schritt einfügen: {len(teile)} Clip(s) – der sicherste zuerst")
+        self._modus_anzeigen()
+        self._schritt_suchen()
+
+    def _schritt_suchen(self):
+        st = self._schritt
+        if not st or not self.p:
+            return
+        p = self.p
+        alle = {id(t) for k in p.kameras for t in k.teile}
+        offen = [t for t in st["offen"] if id(t) in alle and t.versatz is None and id(t) not in st["aus"]]
+        if not offen:
+            self._schritt_ende("alle Clips entschieden")
+            return
+
+        def vorbereiten():
+            kopie = copy.deepcopy(self.p)
+            hin = self._zuordnung(kopie, self.p)
+            return kopie, self._zuordnung(self.p, kopie), [hin[id(t)] for t in offen if id(t) in hin]
+
+        def aufgabe(arb):
+            kopie, rueck, k_teile = arb.daten
+            cache = st["cache"]
+            if sync.master_noetig(kopie):
+                sync.master_schreiben(kopie, arb.meldung.emit)
+            stand = (kopie.master_stand(), kopie.master.datei)
+            if cache.get("stand") != stand:
+                arb.meldung.emit("Pultton dekodieren (einmal für die ganze Runde) …")
+                cache["master"], cache["stand"] = sync.MasterTon(kopie.datei(kopie.master.datei)), stand
+            lager = cache.setdefault("lager", sync.TonLager(kopie))
+            lager.p = kopie
+            erg = sync.vorschlaege(kopie, k_teile, arb.meldung.emit, arb.fortschritt.emit,
+                                   master=cache["master"], lager=lager)
+            return kopie, rueck, erg
+
+        def danach(daten):
+            kopie, rueck, erg = daten
+            if self.p is not p or self._schritt is not st:
+                return
+            if kopie.master.geschrieben != p.master.geschrieben and kopie.master_stand() == p.master_stand():
+                for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
+                    setattr(p.master, feld, getattr(kopie.master, feld))
+            fps = float(p.fps)
+            wahl = []
+            for ident, liste in erg.items():
+                t = rueck.get(ident)
+                if t is None or t.versatz is not None:
+                    continue
+                frei = [e for e in liste if p.platz_frei(t, round(e.lage(p) * fps))]
+                if frei:
+                    e = frei[0]
+                    wahl.append(((sync.verlaesslich(e, fps), getattr(e, "anschluss", False), e.guete), t, frei))
+            if not wahl:
+                self._schritt_ende("für die übrigen Clips findet sich kein freier Platz mehr")
+                return
+            wahl.sort(key=lambda w: w[0], reverse=True)
+            _, t, liste = wahl[0]
+            self._merken(f"Schritt für Schritt: {self._teil_name(t)} vorläufig abgelegt")
+            self.vorschlaege[id(t)] = (t, liste, 0)
+            self._vorlaeufig_ablegen(t, liste, 0)
+            st["aktuell"] = t
+            e = liste[0]
+            self.protokoll(f"Schritt für Schritt: {self._teil_name(t)} bei {zeitcode(round(t.versatz * fps), fps)} – "
+                           + ("nahtloser Anschluss" if getattr(e, "anschluss", False) else f"Güte {e.guete:.1f}")
+                           + (", sicher" if sync.verlaesslich(e, fps) else ", unsicher – bitte genau ansehen")
+                           + f" · noch {len(wahl) - 1} weitere mit Treffer")
+            self._material_geaendert()
+            self.korb.auswaehlen([t])
+            self._teil_zeigen(t)
+            self._modus_anzeigen()
+        self._modus_anzeigen()
+        self._hintergrund("Schritt für Schritt", aufgabe, danach, vorbereiten=vorbereiten)
+
+    def _schritt_entschieden(self, teile, bestaetigt):
+        """✓/✗ beim gerade vorgeschlagenen Clip → nächster Schritt."""
+        st = self._schritt
+        if not st or st.get("aktuell") is None or not any(t is st["aktuell"] for t in teile):
+            return
+        if bestaetigt:
+            st["fertig"] += 1
+        else:
+            st["aus"].add(id(st["aktuell"]))
+        st["aktuell"] = None
+        QTimer.singleShot(0, self._schritt_suchen)
+
+    def _schritt_ende(self, grund):
+        st = self._schritt
+        if not st:
+            return
+        self._schritt = None                          # gibt den dekodierten Ton frei
+        rest = sum(1 for t in st["offen"] if t.versatz is None)
+        self.protokoll(f"Schritt für Schritt beendet ({grund}): {st['fertig']} bestätigt, {len(st['aus'])} verworfen, "
+                       f"{rest} liegen im Korb")
+        self._modus_anzeigen()
 
     def _teil_zeigen(self, t):
         """Doppelklick im Korb: zum Vorschlag bzw. zum platzierten Clip springen."""
@@ -2366,6 +2504,8 @@ class Hauptfenster(QMainWindow):
         z = self.zeitleiste
         if z.abbrechen():
             self.statusBar().showMessage("Abgebrochen", 2000)
+        elif self._schritt:
+            self._schritt_ende("mit Esc beendet")
         elif z.auswahl:
             z.auswahl = None
             z.update()
@@ -2479,6 +2619,8 @@ class Hauptfenster(QMainWindow):
                 [(k.name, t.datei, t.beginn, t.frames, t.versatz) for k in p.kameras for t in k.teile])
 
     def _herstellen(self, z):
+        if self._schritt:                              # Clips sind danach Kopien – Runde neu starten
+            self._schritt_ende("durch Rückgängig beendet – bei Bedarf neu starten")
         vorher_lagen, vorher_namen = self._lagen(), [k.name for k in self.p.kameras]
         for k in ZUSTAND:
             setattr(self.p, k, copy.deepcopy(z[k]))
