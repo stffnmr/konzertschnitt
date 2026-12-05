@@ -1125,9 +1125,13 @@ class Zeitleiste(QWidget):
                 self.gewaehlter_clip = teil
                 self.clipGewaehlt.emit(teil)
                 self.update()
-                for text, was in (("Am Abspielkopf teilen\tS", "teilen"), ("Zurück in den Korb\tEntf", "korb"),
-                                  ("Aus dem Projekt entfernen\tUmschalt+Entf", "entfernen"),
-                                  ("Durch andere Datei ersetzen …", "ersetzen")):
+                eintraege = [("Am Abspielkopf teilen\tS", "teilen")]
+                if hasattr(teil, "frames"):
+                    eintraege.append(("Im Schnitteditor teilen …", "schnitteditor"))
+                eintraege += [("Zurück in den Korb\tEntf", "korb"),
+                              ("Aus dem Projekt entfernen\tUmschalt+Entf", "entfernen"),
+                              ("Durch andere Datei ersetzen …", "ersetzen")]
+                for text, was in eintraege:
                     menue.addAction(text, lambda w=was: self.clipAktion.emit(teil, w))
                 menue.exec(e.globalPosition().toPoint())
                 return

@@ -896,3 +896,28 @@ def test_analyse_unsichere_stellen_angekreuzt(fenster):
     _, teilen = d.ergebnis()
     assert teilen[id(k.teile[0])][2] == [300, 800]
     d.reject()
+
+
+def test_platzierten_clip_im_schnitteditor_teilen(fenster, monkeypatch):
+    """Clip liegt schon (ausgerichtet) – im Schnitteditor geteilt behalten die Teile ihre Lage."""
+    from konzertschnitt.gui import hauptfenster
+
+    class Editor:
+        def __init__(self, projekt, teil, eintraege, parent=None):
+            self.schnitte = [400, 900]
+
+        def exec(self):
+            return hauptfenster.QDialog.Accepted
+    monkeypatch.setattr(hauptfenster, "ClipAnsicht", Editor)
+    f = fenster
+    t = f.p.kamera("Hand").teile[0]
+    v = round(t.versatz * 25)
+    f.ausrichten_setzen(True)
+    f._sperre("Hand")
+    f.clip_schnitteditor(t)
+    teile = f.p.kamera("Hand").teile
+    assert [(x.beginn, x.frames, round(x.versatz * 25)) for x in teile[:3]] == \
+        [(0, 400, v), (400, 500, v + 400), (900, t.frames - 900, v + 900)]
+    assert "im Schnitteditor geteilt" in f.korb.protokoll.toPlainText()
+    f.rueckgaengig()
+    assert len(f.p.kamera("Hand").teile) == 2

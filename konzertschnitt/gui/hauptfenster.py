@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QComboBox, QDia
 from .. import analyse, kdenlive, proxy, sync
 from ..projekt import Kamera, Marker, MasterTeil, Projekt
 from .bedienleiste import Bedienleiste, Bildlauf
-from .analyse import AnalyseDialog
+from .analyse import AnalyseDialog, ClipAnsicht
 from .aufgaben import Aufgabenverwaltung
 from .korb import Korb
 from .player import Player
@@ -1223,7 +1223,32 @@ class Hauptfenster(QMainWindow):
 
     def _clip_aktion(self, t, was):
         {"teilen": self.clip_teilen, "korb": lambda t: self.zurueck_in_korb(),
-         "entfernen": lambda t: self.clip_entfernen(t), "ersetzen": self.clip_ersetzen}[was](t)
+         "entfernen": lambda t: self.clip_entfernen(t), "ersetzen": self.clip_ersetzen,
+         "schnitteditor": self.clip_schnitteditor}[was](t)
+
+    def clip_schnitteditor(self, t=None):
+        """Platzierten Kamera-Clip im Schnitteditor (Clip ansehen) teilen – ohne
+        Analyse. Die Teil-Clips behalten ihre Lage; danach nur den hinteren
+        Teil neu ausrichten."""
+        t = self._clip_pruefen(t, "Schnitteditor")
+        if not t:
+            return
+        if isinstance(t, MasterTeil):
+            self.statusBar().showMessage("Schnitteditor: nur für Kamera-Clips – den Pultton mit S teilen", 5000)
+            return
+        self.programm.pause()
+        d = ClipAnsicht(self.p, t, [], self)
+        if d.exec() != QDialog.Accepted or not d.schnitte:
+            return
+        k = self.p.spur_von(t)
+        if k is None or not any(x is t for x in k.teile):
+            return
+        name = self._teil_name(t)
+        self._merken(f"{name} im Schnitteditor geteilt")
+        stuecke = analyse.teilen(self.p, k, t, d.schnitte)
+        self.protokoll(f"Geteilt ({k.name}): {name} → {len(stuecke)} Teil-Clips, Lage bleibt")
+        self._clip_gewaehlt(stuecke[-1])
+        self._material_geaendert()
 
     def _clip_getrimmt(self, t, seite, rand):
         """Clip-Rand gezogen: kürzen/verlängern, das Bild bleibt synchron."""
