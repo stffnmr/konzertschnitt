@@ -213,3 +213,18 @@ def test_pultton_trimmen_teilen_ersetzen(p):
     p.ersetzen(m, neu)
     assert p.master.teile == [neu] and neu.versatz == 0.0 and neu.messung["methode"] == "bezug"
     assert p.master_einfach()
+
+
+def test_gruppe_verschieben(p):
+    a1, a2 = p.kamera("A").teile                      # 0–1000, 1500–2500
+    b = p.kamera("B").teile[0]                        # 0–2500
+    b.versatz = 3000 / 25                             # B weit hinten: 3000–5500
+    assert p.gruppen_spielraum([a2, b]) == (-500, None)   # a2 stößt an a1
+    assert p.gruppe_verschieben([a2, b], -800) == -500
+    assert (a2.versatz_frames(p.fps), b.versatz_frames(p.fps)) == (1000, 2500)
+    assert p.gruppe_verschieben([a1, a2], -10) == -10  # Kameraclips dürfen vorn überstehen
+    assert (a1.versatz_frames(p.fps), a2.versatz_frames(p.fps)) == (-10, 990)
+    from konzertschnitt.projekt import MasterTeil
+    m = MasterTeil("m.wav", dauer=10.0, versatz=0.0)
+    p.master.teile = [m]
+    assert p.gruppe_verschieben([b, m], -10) == 0      # Pultton bleibt ab 0, auch in der Gruppe

@@ -398,6 +398,45 @@ class Projekt:
             self.master_aktualisieren()
         return d
 
+    def gruppen_spielraum(self, teile):
+        """(kleinste, größte) Verschiebung in Frames, um die sich mehrere
+        platzierte Clips gemeinsam bewegen lassen: keiner überlappt einen nicht
+        mitbewegten Nachbarn, Pultton-Teile bleiben ab 0. Kameraclips dürfen –
+        wie beim Platzieren – vorn über 0 hinausragen (das Projekt rückt dabei
+        nicht nach). None = unbegrenzt."""
+        ids = {id(t) for t in teile}
+        lo, hi = None, None
+        for t in teile:
+            k = self.spur_von(t)
+            andere = [x for x in (k.teile if k else self.master.teile)
+                      if id(x) not in ids and x.versatz is not None]
+            v, n = self._lage(t)
+            belegt = [self._lage(x) for x in andere]
+            grenzen = [b0 + bn for b0, bn in belegt if b0 + bn <= v] + ([min(0, v)] if isinstance(t, MasterTeil) else [])
+            rechts = min((b0 for b0, _ in belegt if b0 >= v + n), default=None)
+            if grenzen:
+                links = max(grenzen)
+                lo = links - v if lo is None else max(lo, links - v)
+            if rechts is not None:
+                hi = rechts - (v + n) if hi is None else min(hi, rechts - (v + n))
+        return lo, hi
+
+    def gruppe_verschieben(self, teile, d):
+        """Clips gemeinsam um ``d`` Frames verschieben (begrenzt). Gibt die
+        tatsächliche Verschiebung zurück."""
+        lo, hi = self.gruppen_spielraum(teile)
+        if lo is not None:
+            d = max(d, lo)
+        if hi is not None:
+            d = min(d, hi)
+        if d:
+            s = float(Fraction(int(d)) / self.fps)
+            for t in teile:
+                t.versatz = float(t.versatz + s)
+            if any(isinstance(t, MasterTeil) for t in teile):
+                self.master_aktualisieren()
+        return int(d)
+
     def teilen(self, teil, frame):
         """Clip bei Master-Frame ``frame`` in zwei Clips teilen, die sich danach
         einzeln verschieben lassen. Gibt den rechten (neuen) Clip zurück."""

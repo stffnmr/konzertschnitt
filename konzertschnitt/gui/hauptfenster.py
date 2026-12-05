@@ -132,6 +132,10 @@ class Hauptfenster(QMainWindow):
         self._masterEnvFertig.connect(self._pultton_env_da)
         self._env_laeuft = set()
         z.clipAktion.connect(self._clip_aktion)
+        z.gruppeVerschoben.connect(self._gruppe_verschoben)
+        z.clipsMarkiert.connect(lambda n: self.statusBar().showMessage(
+            f"{n} Clips markiert – gemeinsam ziehen oder ←/→, Entf = in den Korb, Esc = Markierung aufheben"
+            if n > 1 else "", 6000))
         z.sperreUmschalten.connect(self._sperre)
         z.teil_finden = self._teil_finden
 
@@ -347,7 +351,7 @@ class Hauptfenster(QMainWindow):
         for akt in list(self.actions()):
             if akt.shortcut().toString():
                 akt.setToolTip(f"{akt.text().replace('&', '')}  ({tastenname(akt.shortcut())})")
-        for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_import, "Material …"),
+        for akt, kurz in ((self.a_oeffnen, "Öffnen …"), (self.a_import, "Material hinzufügen …"),
                           (self.a_kdenlive, "Kdenlive …"), (self.a_render, "Rendern …"),
                           (self.a_rueck, "↶"), (self.a_vor, "↷")):
             akt.setIconText(kurz)
@@ -1180,9 +1184,7 @@ class Hauptfenster(QMainWindow):
         z = self.zeitleiste
         z.ausrichten = an
         z.entsperrt = set()
-        z.clip_env = None
-        z.gewaehlter_clip = None
-        z.update()
+        z.clips_abwaehlen()
         self.protokoll("Material ausrichten: an – Spuren sind gesperrt, 🔒 im Spurkopf entsperrt"
                        if an else "Material ausrichten: aus – alle Spuren gesperrt")
         self._aktionen_zustand()
@@ -1283,11 +1285,11 @@ class Hauptfenster(QMainWindow):
         if not self.ausrichten:
             self.statusBar().showMessage("Nur im Modus „Material ausrichten“", 4000)
             return
-        ziele = [t for t in ([self.zeitleiste.gewaehlter_clip] + self.korb.gewaehlte_teile())
+        ziele = [t for t in (self.zeitleiste.markierte() + self.korb.gewaehlte_teile())
                  if t is not None and t.versatz is not None]
         ziele = list({id(t): t for t in ziele}.values())
         gesperrt = [t for t in ziele if self._spur_schluessel(t) not in self.zeitleiste.entsperrt]
-        ziele = [t for t in ziele if t not in gesperrt]
+        ziele = [t for t in ziele if not any(t is g for g in gesperrt)]
         if gesperrt:
             self.statusBar().showMessage("Spur gesperrt – erst 🔒 im Spurkopf entsperren", 4000)
         if not ziele:
@@ -1296,8 +1298,7 @@ class Hauptfenster(QMainWindow):
         for t in ziele:
             self.p.platzieren(t, None)
             self.protokoll(f"Zurück in den Korb: {self._teil_name(t)}")
-        self.zeitleiste.gewaehlter_clip = None
-        self.zeitleiste.clip_env = None
+        self.zeitleiste.clips_abwaehlen()
         self._material_geaendert()
 
     # ================= Clips bearbeiten (Material ausrichten) =================
@@ -1318,6 +1319,24 @@ class Hauptfenster(QMainWindow):
                                          "erst 🔒 im Spurkopf entsperren", 6000)
             return None
         return t
+
+    def _gruppe_verschoben(self, teile, d):
+        """Mehrere markierte Clips gemeinsam verschieben (alle Spuren entsperrt)."""
+        z = self.zeitleiste
+        gesperrt = {self._spur_schluessel(t) for t in teile} - z.entsperrt
+        if gesperrt:
+            self.statusBar().showMessage(f"Spur {', '.join(sorted(gesperrt))} gesperrt – erst 🔒 entsperren", 5000)
+            return
+        self._merken()
+        d = self.p.gruppe_verschieben(teile, d)
+        if not d:
+            self.rueck.pop()
+            self.statusBar().showMessage("Weiter geht es nicht – ein Nachbar oder der Anfang liegt im Weg", 4000)
+            return
+        fps = self._fps()
+        self.rueck[-1]["_was"] = f"{len(teile)} Clips gemeinsam verschoben"
+        self.protokoll(f"Von Hand verschoben: {len(teile)} Clips gemeinsam um {d:+d} Bilder ({d / fps * 1000:+.0f} ms)")
+        self._material_geaendert()
 
     def _clip_aktion(self, t, was):
         {"teilen": self.clip_teilen, "korb": lambda t: self.zurueck_in_korb(),
@@ -1389,8 +1408,13 @@ class Hauptfenster(QMainWindow):
         Die Dateien bleiben auf der Platte; Rückgängig holt sie zurück."""
         if not self.p:
             return
-        if t is not None or (self.ausrichten and self.zeitleiste.gewaehlter_clip is not None
-                             and not self.korb.hat_fokus()):
+        markiert = self.zeitleiste.markierte()
+        if t is None and len(markiert) > 1 and self.ausrichten and not self.korb.hat_fokus():
+            ziele = [x for x in markiert if self._clip_pruefen(x, "Entfernen")]
+            if len(ziele) < len(markiert):
+                return                                # eine Spur ist gesperrt – Hinweis steht schon da
+        elif t is not None or (self.ausrichten and self.zeitleiste.gewaehlter_clip is not None
+                               and not self.korb.hat_fokus()):
             t = self._clip_pruefen(t, "Entfernen")
             ziele = [t] if t else []
         else:
@@ -1406,8 +1430,7 @@ class Hauptfenster(QMainWindow):
         for x in ziele:
             self.p.entfernen(x)
             self.vorschlaege.pop(id(x), None)
-        self.zeitleiste.gewaehlter_clip = None
-        self.zeitleiste.clip_env = None
+        self.zeitleiste.clips_abwaehlen()
         self._material_geaendert()
 
     def clip_ersetzen(self, t=None):
@@ -1466,7 +1489,11 @@ class Hauptfenster(QMainWindow):
         self._material_geaendert()
 
     def _clip_ruecken(self, n):
-        """←/→ beim Ausrichten: gewählten Clip bildweise verschieben (Spur entsperrt)."""
+        """←/→ beim Ausrichten: gewählten Clip bzw. alle markierten bildweise verschieben (Spur entsperrt)."""
+        markiert = self.zeitleiste.markierte()
+        if len(markiert) > 1:
+            self._gruppe_verschoben(markiert, n)
+            return True
         t = self.zeitleiste.gewaehlter_clip
         if t is None or t.versatz is None or self._spur_schluessel(t) not in self.zeitleiste.entsperrt:
             return False
@@ -1976,10 +2003,8 @@ class Hauptfenster(QMainWindow):
         elif self.trimmen and z.aktiver_schnitt is not None:
             z.aktiver_schnitt = None
             z.update()
-        elif self.ausrichten and z.gewaehlter_clip is not None:
-            z.gewaehlter_clip = None
-            z.clip_env = None
-            z.update()
+        elif self.ausrichten and z.markierte():
+            z.clips_abwaehlen()
         elif self.trimmen:
             self.trimmen_setzen(False)
         elif self.ausrichten:
@@ -2092,8 +2117,7 @@ class Hauptfenster(QMainWindow):
             self._kameras_einrichten()
             self.zeitleiste.projekt_setzen(self.p, self.zeitleiste.env)
         self.vorschlaege = {}
-        self.zeitleiste.gewaehlter_clip = None
-        self.zeitleiste.clip_env = None
+        self.zeitleiste.clips_abwaehlen()
         self._geister()
         self.korb.aktualisieren()
         self._geaendert()

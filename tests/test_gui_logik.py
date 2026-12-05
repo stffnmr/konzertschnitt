@@ -980,3 +980,43 @@ def test_korb_zeigt_nur_moegliche_aktionen(fenster):
     assert "Zurück in den Korb" in texte and "Im Schnitteditor teilen …" in texte
     texte = [e[0] for e in f.korb_menue(h2, []) if isinstance(e, tuple)]
     assert texte[0] == "Passend einfügen (per Ton)" and "Aus dem Projekt entfernen" in texte
+
+
+def test_ausrichten_rechteck_und_gruppe(sichtbar):
+    """Umschalt+Ziehen markiert Clips aus mehreren Spuren; gemeinsam ziehen, ←/→, Entf."""
+    from PySide6.QtCore import Qt
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    h1, h2 = f.p.kamera("Hand").teile
+    seite = f.p.kamera("Seite").teile[0]
+    f.ausrichten_setzen(True)
+    f._sperre("Hand")
+    f._sperre("Seite")
+    vh2, vs = round(h2.versatz * 25), round(seite.versatz * 25)
+    z.zentrieren(vh2 + 200, 0.5)
+    y_hand, y_seite = zl.SPUREN_Y + zl.SPUR / 2, zl.SPUREN_Y + 1.5 * zl.SPUR
+    # Rechteck über Hand und Seite, nur im Bereich von H2
+    _maus(z, "druck", z._x(vh2 + 50), y_hand - 10, mods=Qt.ShiftModifier)
+    _maus(z, "zug", z._x(vh2 + 300), y_seite + 10, mods=Qt.ShiftModifier)
+    _maus(z, "los", z._x(vh2 + 300), y_seite + 10, mods=Qt.ShiftModifier)
+    assert {id(t) for t in z.markierte()} == {id(h2), id(seite)}
+    # Umschalt+Klick nimmt H2 wieder heraus und wieder dazu
+    _maus(z, "druck", z._x(vh2 + 100), y_hand, mods=Qt.ShiftModifier)
+    _maus(z, "los", z._x(vh2 + 100), y_hand, mods=Qt.ShiftModifier)
+    assert [id(t) for t in z.markierte()] == [id(seite)]
+    _maus(z, "druck", z._x(vh2 + 100), y_hand, mods=Qt.ShiftModifier)
+    _maus(z, "los", z._x(vh2 + 100), y_hand, mods=Qt.ShiftModifier)
+    assert len(z.markierte()) == 2
+    # gemeinsam ziehen: beide um +20 Bilder
+    _maus(z, "druck", z._x(vh2 + 100), y_hand)
+    _maus(z, "zug", z._x(vh2 + 120), y_hand)
+    _maus(z, "los", z._x(vh2 + 120), y_hand)
+    assert (round(h2.versatz * 25), round(seite.versatz * 25)) == (vh2 + 20, vs + 20)
+    f._clip_ruecken(-5)
+    assert (round(h2.versatz * 25), round(seite.versatz * 25)) == (vh2 + 15, vs + 15)
+    assert "2 Clips gemeinsam" in f.korb.protokoll.toPlainText()
+    f.zurueck_in_korb()
+    assert h2.versatz is None and seite.versatz is None and not z.markierte()
+    f.rueckgaengig()
+    assert f.p.kamera("Seite").teile[0].versatz is not None
