@@ -1036,3 +1036,20 @@ def test_zoom_luft_hinter_letztem_clip(sichtbar):
     assert f.bildlauf.isVisible() and f.bildlauf.maximum() > 0
     z.verschieben_auf(10 ** 9)                                   # ganz nach rechts: Ende + Luft am Rand
     assert abs(z._xa(z.achse.laenge) - (z.width() - zl.LUFT_PX)) <= 1
+
+
+def test_wiedergabespur_luecke_nach_entfernen(sichtbar):
+    """Clip entfernt → in der Wiedergabespur einfach schwarz, kein rotes Kreuzmuster."""
+    from PySide6.QtGui import QColor
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    seite = f.p.kamera("Seite").teile[0]                 # Seite liegt 0–1000 in der Wiedergabespur
+    f.p.entfernen(seite)
+    z.alles_zeigen()
+    QtWidgets.QApplication.processEvents()
+    bild = z.grab().toImage()
+    y = zl.WIEDER_Y + zl.WIEDER // 2
+    farben = {QColor(bild.pixel(x, y)).name() for x in range(int(z._x(50)), int(z._x(950)))}
+    assert farben == {"#050505"}
+    assert any(QColor(bild.pixel(x, y)).name() != "#050505" for x in range(int(z._x(1100)), int(z._x(1400))))

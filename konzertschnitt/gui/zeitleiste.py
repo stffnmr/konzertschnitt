@@ -409,12 +409,15 @@ class Zeitleiste(QWidget):
             if not self.ausrichten:
                 for _, von, bis, kam in abschnitte:
                     if kam == k.name:
-                        self._balken(g, von, bis, y + 4, SPUR - 9, QColor("#262626"))
-                        self._umriss(g, von, bis, y + 4, SPUR - 9, farbe(i))
+                        for a0, a1 in self._belegt(k, von, bis):
+                            self._balken(g, a0, a1, y + 4, SPUR - 9, QColor("#262626"))
+                            self._umriss(g, a0, a1, y + 4, SPUR - 9, farbe(i))
             else:
                 self._clips_zeichnen(g, k.teile, y + 4, SPUR - 9, k.name in self.entsperrt)
 
-        # Wiedergabespur: nur dieses Material kommt ins Video, leer = schwarz
+        # Wiedergabespur: nur dieses Material kommt ins Video. Wo die gewählte
+        # Kamera (nicht mehr) Material hat – z. B. Clip entfernt –, ist einfach
+        # eine Lücke: schwarz, wie eine leere Wiedergabespur.
         g.fillRect(KOPF, WIEDER_Y, b - KOPF, WIEDER - 1, QColor("#050505"))
         for _, von, bis, kam in abschnitte:
             if kam not in namen:
@@ -423,15 +426,13 @@ class Zeitleiste(QWidget):
             c = farbe(i)
             if not p.kameras[i].sichtbar:
                 c = c.darker(250)
-            self._balken(g, von, bis, WIEDER_Y + 3, WIEDER - 7, c)
-            for a0, a1 in self.achse.stuecke(von, bis):
-                x0, x1 = max(KOPF, self._xa(a0)), min(b, self._xa(a1))
-                if x1 - x0 > 30:
-                    g.setPen(QColor("#111"))
-                    g.drawText(QRectF(x0 + 5, WIEDER_Y + 3, x1 - x0 - 8, WIEDER - 7), Qt.AlignVCenter, kam)
-        for von, bis, kam in p.luecken():
-            if self._x(bis) >= KOPF and self._x(von) <= b:
-                self._balken(g, von, bis, WIEDER_Y + 3, WIEDER - 7, QBrush(QColor("#ff3030"), Qt.DiagCrossPattern))
+            for s0, s1 in self._belegt(p.kameras[i], von, bis):
+                self._balken(g, s0, s1, WIEDER_Y + 3, WIEDER - 7, c)
+                for a0, a1 in self.achse.stuecke(s0, s1):
+                    x0, x1 = max(KOPF, self._xa(a0)), min(b, self._xa(a1))
+                    if x1 - x0 > 30:
+                        g.setPen(QColor("#111"))
+                        g.drawText(QRectF(x0 + 5, WIEDER_Y + 3, x1 - x0 - 8, WIEDER - 7), Qt.AlignVCenter, kam)
 
         # Master-Wellenform
         ym = kam_unten
@@ -849,6 +850,15 @@ class Zeitleiste(QWidget):
             if mb and mb[0] <= frame < mb[1]:
                 return t
         return None
+
+    def _belegt(self, kamera, von, bis):
+        """Teile von [von, bis), in denen die Kamera Material hat (auch während des Ziehens)."""
+        aus = []
+        for t in kamera.teile:
+            mb = self._clip_bereich(t)
+            if mb and mb[0] < bis and mb[1] > von:
+                aus.append((max(von, mb[0]), min(bis, mb[1])))
+        return sorted(aus)
 
     def markierte(self):
         """Markierte Clips: die Mehrfachauswahl, sonst der eine gewählte."""
