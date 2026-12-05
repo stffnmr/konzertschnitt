@@ -972,7 +972,7 @@ def test_korb_zeigt_nur_moegliche_aktionen(fenster):
     texte = [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
     assert "Zurück in den Korb" in texte and "Im Schnitteditor teilen …" in texte
     texte = [e[0] for e in f.korb_menue(h2, []) if isinstance(e, tuple)]
-    assert texte[0] == "Passend einfügen (per Ton)" and "Aus dem Projekt entfernen" in texte
+    assert texte[0].startswith("Ansehen") and "Passend einfügen (per Ton)" in texte and "Aus dem Projekt entfernen" in texte
 
 
 def test_ausrichten_rechteck_und_gruppe(sichtbar):
@@ -1164,3 +1164,29 @@ def test_platz_schaffen_fuer_ueberlappenden_vorschlag(fenster, monkeypatch):
     assert "Pause verlängert" in f.korb.protokoll.toPlainText()
     f.rueckgaengig()
     assert f.p.master.teile[1].versatz == pytest.approx(100.0)
+
+
+def test_vorschau_fuer_clips_im_korb(fenster, monkeypatch):
+    """Doppelklick auf einen Clip im Korb öffnet die Vorschau; ↑/↓ blättert; Entfernen nimmt genau diesen."""
+    from konzertschnitt.gui import analyse
+    monkeypatch.setattr(analyse, "Player", _Video.klasse())
+    monkeypatch.setattr(analyse.sync, "teil_huellkurve", lambda p, t: None)
+    f = fenster
+    h2 = f.p.kamera("Hand").teile[1]
+    st = f.p.kamera("Stativ").teile[0]
+    f.p.platzieren(h2, None)
+    f.p.platzieren(st, None)
+    f.korb.aktualisieren()
+    f._teil_zeigen(h2)                                      # = Doppelklick im Korb
+    d = f._vorschau_fenster
+    assert d is not None and d.isVisible() and d.teil is h2 and d.nur_ansehen
+    assert not d.knoepfe["schnitt"].isVisible() and "im Korb" in d.info.text()
+    f._vorschau_blaettern(1)
+    assert d.teil is st and f.korb.gewaehlte_teile() == [st]
+    f._vorschau_blaettern(-1)
+    assert d.teil is h2
+    f._vorschau_aktion("entfernen")
+    assert h2 not in f.p.kamera("Hand").teile and d.teil is st
+    f.rueckgaengig()
+    assert len(f.p.kamera("Hand").teile) == 2
+    d.close()

@@ -143,12 +143,18 @@ class ClipAnsicht(QDialog):
     (oder ↑/↓) wählt ihn. Erst ein gewählter Anfasser lässt sich ziehen;
     „Nicht schneiden“/Entf wirkt nur auf ihn und ist sonst grau. Ein Klick ins
     Lineal oder in die Wellenform setzt nur den Abspielkopf.
+
+    ``nur_ansehen``: Vorschau ohne Schnittwerkzeuge (z. B. für Clips im
+    Korb), nicht modal; ``blaettern(richtung)`` wechselt mit ↑/↓ zum
+    vorigen/nächsten Clip, ``knopf()`` fügt Aktionsknöpfe hinzu.
     """
 
-    def __init__(self, projekt, teil, eintraege, parent=None):
+    def __init__(self, projekt, teil, eintraege, parent=None, nur_ansehen=False, blaettern=None):
         super().__init__(parent)
         self.p = projekt
         self.teil = teil
+        self.nur_ansehen = nur_ansehen
+        self.blaettern = blaettern
         self.eintraege = sorted(([e, "", True, True] if isinstance(e, int) else list(e)) for e in eintraege)
         self._anfang = [list(e) for e in self.eintraege]
         self.setWindowTitle(f"Clip ansehen – {teil.name}")
@@ -172,13 +178,15 @@ class ClipAnsicht(QDialog):
             h.addWidget(k)
             self.knoepfe[name] = k
         knopf("anfang", "⏮", "Zum Clipanfang (Pos1)", lambda: self.springen(0))
-        knopf("vorher", "⤒", "Voriger Schnitt/Vorschlag (↑)", lambda: self.nachbar(-1))
+        knopf("vorher", "⤒", "Voriger Clip im Korb (↑)" if nur_ansehen else "Voriger Schnitt/Vorschlag (↑)",
+              lambda: self.blaettern(-1) if self.nur_ansehen and self.blaettern else self.nachbar(-1))
         knopf("zurueck", "◀◀", "1 s zurück (Alt+←)", lambda: self._schritt(-round(self.fps)))
         knopf("bild_zurueck", "◀|", "Ein Bild zurück (←)", lambda: self._schritt(-1))
         knopf("play", "▶", "Abspielen/Pause (Leertaste)", self.abspielen_umschalten, 44)
         knopf("bild_vor", "|▶", "Ein Bild vor (→)", lambda: self._schritt(1))
         knopf("vor", "▶▶", "1 s vor (Alt+→)", lambda: self._schritt(round(self.fps)))
-        knopf("nachher", "⤓", "Nächster Schnitt/Vorschlag (↓)", lambda: self.nachbar(1))
+        knopf("nachher", "⤓", "Nächster Clip im Korb (↓)" if nur_ansehen else "Nächster Schnitt/Vorschlag (↓)",
+              lambda: self.blaettern(1) if self.nur_ansehen and self.blaettern else self.nachbar(1))
         knopf("ende", "⏭", "Zum Clipende (Ende)", lambda: self.springen(self.teil.frames - 1))
         self.zeit = QLabel()
         self.zeit.setFont(QFont("DejaVu Sans Mono", 12, QFont.Bold))
@@ -213,9 +221,19 @@ class ClipAnsicht(QDialog):
         hilfe.setWordWrap(True)
         hilfe.setStyleSheet("color: #999;")
         v.addWidget(hilfe)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Schnitte übernehmen")
-        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        self._aktionsleiste = QHBoxLayout()
+        v.addLayout(self._aktionsleiste)
+        if nur_ansehen:
+            bb = QDialogButtonBox(QDialogButtonBox.Close)
+            bb.button(QDialogButtonBox.Close).setText("Schließen")
+            for name in ("schnitt", "weg"):
+                self.knoepfe[name].hide()
+            hilfe.setText("Leertaste: Abspielen · ←/→: 1 Bild (Umschalt 5, Alt 1 s) · ↑/↓: voriger/nächster Clip · "
+                          "Klick ins Lineal/in die Welle: Stelle · +/−/Z/Strg+0 oder Strg+Mausrad: Zoom · Esc: schließen")
+        else:
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.button(QDialogButtonBox.Ok).setText("Schnitte übernehmen")
+            bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
         for k in bb.buttons():
             k.setFocusPolicy(Qt.NoFocus)          # Leertaste spielt, statt einen Knopf zu drücken
             k.setAutoDefault(False)               # sonst holt sich Qt den Fokus doch für den Standardknopf
@@ -230,7 +248,32 @@ class ClipAnsicht(QDialog):
         self.player.ansicht(0, True, titel=teil.name)
         self._anzeigen()
         self.startTimer(40)
-        threading.Thread(target=self._welle, daemon=True).start()
+        threading.Thread(target=self._welle, args=(teil,), daemon=True).start()
+
+    def knopf(self, text, slot, tipp=""):
+        """Aktionsknopf unten (z. B. Passend einfügen) – nimmt nie den Fokus."""
+        b = QPushButton(text)
+        b.setToolTip(tipp)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setAutoDefault(False)
+        b.clicked.connect(slot)
+        self._aktionsleiste.addWidget(b)
+        return b
+
+    def clip_setzen(self, teil):
+        """Anderen Clip zeigen (Vorschau beim Blättern)."""
+        self.player.pause()
+        self.teil = teil
+        self.eintraege, self._anfang = [], []
+        l = self.leiste
+        l.position, l.links, l.ppf, l.aktiv, l.env = 0, 0.0, None, None, None
+        self.setWindowTitle(f"Clip ansehen – {teil.name}")
+        self.player.laden(self.p.datei(teil.datei), self.fps, [teil.name], start=teil.beginn)
+        self.player.ansicht(0, True, titel=teil.name)
+        threading.Thread(target=self._welle, args=(teil,), daemon=True).start()
+        l.update()
+        self._bildlauf_anzeigen()
+        self._anzeigen()
 
     # ---------- Daten ----------
 
@@ -239,10 +282,11 @@ class ClipAnsicht(QDialog):
         """Frames, an denen geschnitten wird."""
         return [e[0] for e in self.eintraege if e[2]]
 
-    def _welle(self):
-        env = sync.teil_huellkurve(self.p, self.teil)
-        self.leiste.env = env
-        self.leiste.update()
+    def _welle(self, teil):
+        env = sync.teil_huellkurve(self.p, teil)
+        if teil is self.teil:                         # inzwischen weitergeblättert?
+            self.leiste.env = env
+            self.leiste.update()
 
     # ---------- Wiedergabe ----------
 
@@ -340,6 +384,12 @@ class ClipAnsicht(QDialog):
         weg.setText("✗ Nicht schneiden" if not gewaehlt else "✗ Schnitt löschen" if gewaehlt[1] == "von Hand gesetzt"
                     else "✗ Nicht schneiden" if gewaehlt[2] else "✓ Doch schneiden")
         self.zeit.setText(f"{zeitcode(self.leiste.position, self.fps)} / {zeitcode(self.teil.frames, self.fps)}")
+        if self.nur_ansehen:
+            t = self.teil
+            lage = "im Korb" if t.versatz is None else f"liegt bei {zeitcode(round(t.versatz * self.fps), self.fps)}"
+            self.info.setText(f"{t.name} · {zeitcode(t.frames, self.fps)} lang · Datei ab "
+                              f"{zeitcode(t.beginn, self.fps)} · {lage}")
+            return
         an = len(self.schnitte)
         text = f"{an} Schnitt(e) → {an + 1} Teil-Clips"
         aus = sum(1 for e in self.eintraege if not e[2])
@@ -387,7 +437,13 @@ class ClipAnsicht(QDialog):
                                                     round(self.fps) if mods & Qt.AltModifier else 1)
             self._schritt(n)                          # Pfeile bewegen immer nur den Abspielkopf
         elif k in (Qt.Key_Up, Qt.Key_Down):
-            self.nachbar(1 if k == Qt.Key_Down else -1)
+            if self.nur_ansehen:
+                if self.blaettern:
+                    self.blaettern(1 if k == Qt.Key_Down else -1)
+            else:
+                self.nachbar(1 if k == Qt.Key_Down else -1)
+        elif self.nur_ansehen and k in (Qt.Key_C, Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_Return, Qt.Key_Enter):
+            pass                                      # Vorschau: keine Schnittwerkzeuge
         elif k == Qt.Key_C:
             self.schnitt_hier()
         elif k in (Qt.Key_Delete, Qt.Key_Backspace):
@@ -566,7 +622,8 @@ class ClipLeiste(QWidget):
         g.setPen(QPen(QColor("#ff4040"), 2))
         g.drawLine(QPointF(x, 0), QPointF(x, y0 + hh))
         g.setPen(QColor("#aaa"))
-        g.drawText(QRectF(self.RAND, h - 13, b, 12), Qt.AlignLeft,
+        if not self.a.nur_ansehen:
+            g.drawText(QRectF(self.RAND, h - 13, b, 12), Qt.AlignLeft,
                    "durchgezogen = wird geschnitten · gestrichelt = abgewählt · orange = unsicher · gelb = gewählt · "
                    "Anfasser anklicken = wählen, gewählten ziehen = verschieben")
 

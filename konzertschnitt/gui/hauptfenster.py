@@ -999,6 +999,8 @@ class Hauptfenster(QMainWindow):
                 aus.append(("Platz schaffen: Pause verlängern …", lambda: self.platz_schaffen(t)))
             aus.append(("✗ Vorschlag verwerfen", self.vorschlag_verwerfen))
         elif t.versatz is None:
+            if kamera:
+                aus.append(("Ansehen … (Vorschau, ↑/↓ blättert)", lambda: self.clip_vorschau(t)))
             aus.append(("Passend einfügen (per Ton)", self.passend_einfuegen))
             if kamera:
                 aus += [("Takes suchen (Material analysieren) …", self.material_analysieren),
@@ -1111,6 +1113,75 @@ class Hauptfenster(QMainWindow):
                        + (f" – {self._teil_name(t)} liegt jetzt vorläufig" if abgelegt else ""))
         self._material_geaendert()
         self._teil_zeigen(t)
+
+    # ---------- Vorschau für Clips im Korb ----------
+
+    def clip_vorschau(self, t):
+        """Kamera-Clip in einem eigenen Fenster ansehen (mit Ton, ohne
+        Schnittwerkzeuge) – um zu entscheiden, ob er sich lohnt. ↑/↓ blättert
+        durch die Clips im Korb; das Fenster bleibt offen und folgt."""
+        if not self.p or isinstance(t, MasterTeil):
+            return
+        for pl in self._player():
+            pl.pause()
+        d = getattr(self, "_vorschau_fenster", None)
+        if d is not None and d.isVisible():
+            d.clip_setzen(t)
+        else:
+            d = ClipAnsicht(self.p, t, [], self, nur_ansehen=True, blaettern=self._vorschau_blaettern)
+            d.setModal(False)
+            d.knopf("Passend einfügen", lambda: self._vorschau_aktion("passend"),
+                    "Für diesen Clip per Ton Plätze suchen (vorläufig ablegen)")
+            d.knopf("Aus dem Projekt entfernen", lambda: self._vorschau_aktion("entfernen"),
+                    "Lohnt sich nicht – raus aus dem Korb (die Datei bleibt; Strg+Z holt ihn zurück)")
+            d.finished.connect(lambda _: setattr(self, "_vorschau_fenster", None))
+            self._vorschau_fenster = d
+            d.show()
+        d.raise_()
+        d.activateWindow()
+        self.korb.auswaehlen([t])
+
+    def _vorschau_liste(self):
+        """Kamera-Clips im Korb in der Reihenfolge des Korbs."""
+        return [t for k in self.p.kameras for t in sorted(k.teile, key=lambda x: (Path(x.quelle or x.datei).name,
+                                                                                   x.beginn))
+                if t.versatz is None]
+
+    def _vorschau_blaettern(self, richtung):
+        d = getattr(self, "_vorschau_fenster", None)
+        liste = self._vorschau_liste()
+        if d is None or not liste:
+            return
+        i = next((n for n, t in enumerate(liste) if t is d.teil), -1)
+        j = i + richtung if i >= 0 else 0
+        if 0 <= j < len(liste):
+            d.clip_setzen(liste[j])
+            self.korb.auswaehlen([liste[j]])
+
+    def _vorschau_aktion(self, was):
+        d = getattr(self, "_vorschau_fenster", None)
+        if d is None:
+            return
+        t = d.teil
+        self.korb.auswaehlen([t])
+        if was == "passend":
+            if t.versatz is None:
+                d.player.pause()
+                self.passend_einfuegen()
+        elif was == "entfernen":
+            liste = self._vorschau_liste()
+            i = next((n for n, x in enumerate(liste) if x is t), -1)
+            naechster = liste[i + 1] if 0 <= i < len(liste) - 1 else (liste[i - 1] if i > 0 else None)
+            if t.versatz is None:                     # genau diesen Clip – nicht, was sonst gewählt ist
+                self._merken(f"Aus dem Projekt entfernt: {self._teil_name(t)}")
+                self.p.entfernen(t)
+                self.vorschlaege.pop(id(t), None)
+                self._material_geaendert()
+            if naechster is not None:
+                d.clip_setzen(naechster)
+                self.korb.auswaehlen([naechster])
+            else:
+                d.close()
 
     def _vorschlag_ziele(self):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]
@@ -1244,6 +1315,9 @@ class Hauptfenster(QMainWindow):
             ziel = round(v[1][v[2]].lage(self.p) * fps)
         elif t.versatz is not None:
             ziel = round(t.versatz * fps)
+        elif not isinstance(t, MasterTeil):
+            self.clip_vorschau(t)                     # liegt im Korb: ansehen, ob er sich lohnt
+            return
         else:
             self.statusBar().showMessage("Liegt im Korb – „Passend einfügen“ oder beim Ausrichten ablegen", 4000)
             return
