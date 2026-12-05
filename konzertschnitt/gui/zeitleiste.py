@@ -57,6 +57,7 @@ RAND = 7             # Pixel, in denen ein Clip-Rand (Kürzen/Verlängern) greif
 RAST = 8             # Pixel, in denen ein Clip an 0, Abspielkopf oder Nachbarn einrastet
 GRIFF_B = 18         # Breite eines Anfassers
 PPF_MAX = 40.0       # stärkster Zoom: Pixel pro Bild
+LUFT_PX = 80         # so viel Platz (≈ 2 cm) bleibt hinter dem letzten Clip frei
 PPF_TRIM = 16.0      # Zoom beim Schnitte-Bearbeiten: einzelne Bilder sichtbar
 
 FARBEN = ["#e0604f", "#4fb06a", "#4f7fe0", "#d9a531", "#a35fd0", "#3fb7c2", "#d0609a", "#8a9a3a", "#c07040"]
@@ -261,7 +262,7 @@ class Zeitleiste(QWidget):
 
     @property
     def ppf_min(self):
-        return max(1e-5, (self.width() - KOPF - 10) / max(1, self.achse.laenge))
+        return max(1e-5, (self.width() - KOPF - LUFT_PX) / max(1, self.achse.laenge))
 
     def _x(self, master):
         return KOPF + (self.achse.zu_achse(master) - self.links) * self.ppf
@@ -295,8 +296,13 @@ class Zeitleiste(QWidget):
     def _unten(self):
         return SPUREN_Y + len(self.p.kameras) * SPUR + MASTER + MARKER
 
+    @property
+    def links_max(self):
+        """Weiter nach rechts geht es nicht: das Ende plus LUFT_PX ist am rechten Rand."""
+        return max(0.0, self.achse.laenge + LUFT_PX / self.ppf - self.sichtbar)
+
     def _links_setzen(self, links):
-        maximal = max(0.0, self.achse.laenge - self.sichtbar * 0.9)
+        maximal = self.links_max
         self.links = min(max(0.0, links), maximal)
         self.update()
         self.ansichtGeaendert.emit()

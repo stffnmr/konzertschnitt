@@ -1020,3 +1020,19 @@ def test_ausrichten_rechteck_und_gruppe(sichtbar):
     assert h2.versatz is None and seite.versatz is None and not z.markierte()
     f.rueckgaengig()
     assert f.p.kamera("Seite").teile[0].versatz is not None
+
+
+def test_zoom_luft_hinter_letztem_clip(sichtbar):
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    z.alles_zeigen()
+    QtWidgets.QApplication.processEvents()
+    ende = z._xa(z.achse.laenge)
+    assert abs(ende - (z.width() - zl.LUFT_PX)) <= 1             # ≈ 2 cm Luft
+    assert not f.bildlauf.isVisible()                            # kein Bildlauf beim ganzen Konzert
+    z.zoomen(4)
+    QtWidgets.QApplication.processEvents()
+    assert f.bildlauf.isVisible() and f.bildlauf.maximum() > 0
+    z.verschieben_auf(10 ** 9)                                   # ganz nach rechts: Ende + Luft am Rand
+    assert abs(z._xa(z.achse.laenge) - (z.width() - zl.LUFT_PX)) <= 1

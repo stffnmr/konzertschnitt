@@ -133,7 +133,9 @@ class Bildlauf(QScrollBar):
         z = self.z
         sichtbar = int(z.sichtbar)
         self._still = True
-        self.setRange(0, max(0, int(z.achse.laenge - sichtbar * 0.9)))
+        maximal = int(round(z.links_max))
+        self.setRange(0, maximal)
+        self.setVisible(maximal > 0)                  # ganzes Konzert sichtbar → keine Bildlaufleiste
         self.setPageStep(max(1, sichtbar))
         self.setSingleStep(max(1, sichtbar // 20))
         self.setValue(int(z.links))
