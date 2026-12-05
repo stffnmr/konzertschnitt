@@ -1289,6 +1289,8 @@ class Zeitleiste(QWidget):
             a.setEnabled(frei)
             if not frei:
                 menue.addAction("Belegt – hier überlappt der Vorschlag einen Clip").setEnabled(False)
+                menue.addAction("Platz schaffen: Pause verlängern (Pultton-Teil samt Anhang nach hinten) …",
+                                lambda: self.vorschlagAktion.emit(geist, "platz"))
             menue.addAction("Hinspringen und ansehen", lambda: self.vorschlagAktion.emit(geist, "zeigen"))
             menue.addAction("Nächster Treffer\tN", lambda: self.vorschlagAktion.emit(geist, "weiter"))
             menue.addAction("✗ Vorschlag verwerfen", lambda: self.vorschlagAktion.emit(geist, "weg"))

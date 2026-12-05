@@ -992,6 +992,9 @@ class Hauptfenster(QMainWindow):
                     ("✓ Vorschlag übernehmen", self.vorschlag_uebernehmen)]
             if len(self.vorschlaege[id(t)][1]) > 1:
                 aus.append(("Nächster Treffer", self.vorschlag_weiter))
+            _, liste, i = self.vorschlaege[id(t)]
+            if t.versatz is None and liste and not p.platz_frei(t, round(liste[i].lage(p) * float(p.fps))):
+                aus.append(("Platz schaffen: Pause verlängern …", lambda: self.platz_schaffen(t)))
             aus.append(("✗ Vorschlag verwerfen", self.vorschlag_verwerfen))
         elif t.versatz is None:
             aus.append(("Passend einfügen (per Ton)", self.passend_einfuegen))
@@ -1030,7 +1033,7 @@ class Hauptfenster(QMainWindow):
                     i for i, k in enumerate(p.kameras) if any(x is t for x in k.teile))
                 frei = p.platz_frei(t, v)
                 text = f"{self._teil_name(t)}: Vorschlag {i + 1}/{len(liste)} · Güte {e.guete:.1f}" + \
-                    ("" if frei else " · überlappt – N für nächsten Treffer")
+                    ("" if frei else " · überlappt – Rechtsklick: Platz schaffen oder N")
                 geister.append((spur, v, v + n, frei, text, t))
         self.zeitleiste.geister = geister
         self.zeitleiste.vorschlag_lage = {id(t): round(liste[i].lage(p) * float(p.fps))
@@ -1059,6 +1062,53 @@ class Hauptfenster(QMainWindow):
             self.vorschlag_weiter()
         elif was == "weg":
             self.vorschlag_verwerfen()
+        elif was == "platz":
+            self.platz_schaffen(t)
+
+    def platz_schaffen(self, t):
+        """Vorschlag überlappt einen Clip derselben Kamera: die Pause davor war
+        zu kurz angesetzt. Nach Rückfrage den tragenden Pultton-Teil samt allem,
+        was daran hängt, so weit nach hinten schieben, dass der Clip direkt
+        hinter der früheren Aufnahme liegt – dann liegt er vorläufig."""
+        p = self.p
+        if not p or id(t) not in self.vorschlaege:
+            return
+        _, liste, i = self.vorschlaege[id(t)]
+        if not liste:
+            return
+        fps = float(p.fps)
+        v = round(liste[i].lage(p) * fps)
+        erg = p.platz_fuer(t, v)
+        if erg is None:
+            QMessageBox.information(self, "Platz schaffen",
+                                    f"Für {self._teil_name(t)} lässt sich so kein Platz schaffen: Das Hindernis "
+                                    "liegt dahinter oder hängt am selben Pultton-Teil. Prüfe den Treffer (N) "
+                                    "oder lege von Hand ab.")
+            return
+        traeger, x = erg
+        hinten, kams = p.anhang(traeger)
+        name = Path(traeger.datei).name
+        if QMessageBox.question(
+                self, "Platz schaffen – Pause verlängern",
+                f"{self._teil_name(t)} überlappt eine frühere Aufnahme derselben Kamera. Eine Kamera kann nicht "
+                f"zweimal gleichzeitig aufnehmen – vermutlich ist die Pause vor „{name}“ zu kurz angesetzt.\n\n"
+                f"„{name}“ und alles, was daran hängt ({len(hinten)} Pultton-Teil(e), {len(kams)} Kameraclip(s), "
+                f"Schnitte und Marker dahinter), um {zeitcode(x, fps)} nach hinten schieben?\n\n"
+                f"Das ist die kleinste Verschiebung: {self._teil_name(t)} liegt danach direkt hinter der früheren "
+                "Aufnahme (deren ganze Datei zählt, auch ein gekürzter Rest). Die Pause wird ohnehin "
+                "ausgelassen – ihre genaue Länge ist für das Video egal.",
+                QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        self._merken(f"Platz geschafft: „{name}“ um {zeitcode(x, fps)} nach hinten")
+        p.pultton_nach_hinten(traeger, x)
+        e = liste[i]
+        liste[i] = sync.SyncErgebnis(**{**e.__dict__, "versatz": e.versatz + x / fps,
+                                        "ton_versatz": e.ton_versatz + x / fps})
+        abgelegt = self._vorlaeufig_ablegen(t, liste, i)
+        self.protokoll(f"Pause verlängert: „{name}“ und {len(kams)} Kameraclip(s) um {zeitcode(x, fps)} nach hinten"
+                       + (f" – {self._teil_name(t)} liegt jetzt vorläufig" if abgelegt else ""))
+        self._material_geaendert()
+        self._teil_zeigen(t)
 
     def _vorschlag_ziele(self):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]

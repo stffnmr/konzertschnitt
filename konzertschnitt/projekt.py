@@ -398,6 +398,88 @@ class Projekt:
             self.master_aktualisieren()
         return d
 
+    # ---------- Pause verlängern (Platz schaffen) ----------
+
+    def _ueberlapp(self, a, b):
+        return max(0, min(a[1], b[1]) - max(a[0], b[0]))
+
+    def anhang(self, mt):
+        """Was an Pultton-Teil ``mt`` und den Pultton-Teilen danach hängt: diese
+        Pultton-Teile und die Kameraclips, die überwiegend über ihnen liegen
+        (bzw. ganz dahinter). Ein Clip, der vorn über den Pultton-Anfang ragt,
+        gehört trotzdem dazu."""
+        v0 = self._lage(mt)[0]
+        hinten = [t for t in self.master.teile if t.versatz is not None and self._lage(t)[0] >= v0]
+        vorn = [t for t in self.master.teile if t.versatz is not None and self._lage(t)[0] < v0]
+        hb = [(lambda v, n: (v, v + n))(*self._lage(t)) for t in hinten]
+        vb = [(lambda v, n: (v, v + n))(*self._lage(t)) for t in vorn]
+        kams = []
+        for k in self.kameras:
+            for t in k.teile:
+                if t.versatz is None:
+                    continue
+                v, n = self._lage(t)
+                h = sum(self._ueberlapp((v, v + n), b) for b in hb)
+                w = sum(self._ueberlapp((v, v + n), b) for b in vb)
+                if h > w or (h == w == 0 and v >= v0):
+                    kams.append(t)
+        return hinten, kams
+
+    def pultton_nach_hinten(self, mt, frames):
+        """Pultton-Teil ``mt`` und alles, was daran hängt, um ``frames`` nach
+        hinten schieben – z. B. wenn die Pause länger war als angenommen.
+        Schnitte, Auslassungen und Marker ab seinem Anfang rücken mit."""
+        frames = int(frames)
+        if frames <= 0:
+            return [], []
+        v0 = self._lage(mt)[0]
+        hinten, kams = self.anhang(mt)
+        s = float(Fraction(frames) / self.fps)
+        for t in hinten + kams:
+            t.versatz = float(t.versatz + s)
+        for a in self.schnitt[1:]:
+            if a.ab >= v0:
+                a.ab += frames
+        for a in self.auslassungen:
+            if a.von >= v0:
+                a.von += frames
+                a.bis += frames
+            elif a.bis > v0:
+                a.bis += frames                    # Auslassung über die Pause wächst mit
+        for m in self.marker:
+            if m.bei >= v0:
+                m.bei += frames
+        if self.ende is not None and self.ende >= v0:
+            self.ende += frames
+        self.master_aktualisieren()
+        return hinten, kams
+
+    def platz_fuer(self, teil, v):
+        """Ein Kameraclip soll bei Frame ``v`` liegen, überlappt dort aber einen
+        Clip derselben Kamera. Dieselbe Kamera kann nicht zweimal gleichzeitig
+        aufnehmen – meist ist die Pause zwischen zwei Pultton-Teilen zu kurz
+        angesetzt. Gibt (Pultton-Teil, Frames) zurück: um so viel muss dieser
+        Teil samt Anhang mindestens nach hinten, damit der Clip direkt hinter
+        der früheren Aufnahme liegt – oder None, wenn das nicht hilft."""
+        if not isinstance(teil, Teil):
+            return None
+        k = self.spur_von(teil)
+        n = _laenge(teil, self.fps)
+        im_weg = [x for x in k.teile if x is not teil and x.versatz is not None
+                  and self._ueberlapp((v, v + n), (lambda a, b: (a, a + b))(*self._lage(x))) > 0]
+        if not im_weg or any(self._lage(x)[0] >= v for x in im_weg):
+            return None                             # ein Hindernis liegt dahinter – nach hinten hilft nicht
+        # Die frühere Aufnahme lief bis zum Ende ihrer Datei – auch wenn der Clip gekürzt ist
+        ende = max(self._lage(x)[0] - x.beginn + self.datei_frames(x) for x in im_weg)
+        traeger = max((t for t in self.master.teile if t.versatz is not None),
+                      key=lambda t: self._ueberlapp((v, v + n), (lambda a, b: (a, a + b))(*self._lage(t))),
+                      default=None)
+        if traeger is None or self._ueberlapp((v, v + n), (lambda a, b: (a, a + b))(*self._lage(traeger))) == 0:
+            return None
+        if any(x in self.anhang(traeger)[1] for x in im_weg):
+            return None                             # das Hindernis hängt selbst am selben Pultton-Teil
+        return traeger, ende - v
+
     def gruppen_spielraum(self, teile):
         """(kleinste, größte) Verschiebung in Frames, um die sich mehrere
         platzierte Clips gemeinsam bewegen lassen: keiner überlappt einen nicht

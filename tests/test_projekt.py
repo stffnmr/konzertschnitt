@@ -228,3 +228,26 @@ def test_gruppe_verschieben(p):
     m = MasterTeil("m.wav", dauer=10.0, versatz=0.0)
     p.master.teile = [m]
     assert p.gruppe_verschieben([b, m], -10) == 0      # Pultton bleibt ab 0, auch in der Gruppe
+
+
+def test_platz_schaffen_pause_verlaengern(p):
+    """Zweiter Teil derselben Kamera überlappt den ersten → Pultton-Teil 2 samt
+    Anhang so weit nach hinten, dass er direkt hinter der ersten Aufnahme liegt."""
+    from konzertschnitt.projekt import MasterTeil
+    m1 = MasterTeil("p1.wav", dauer=40.0, versatz=0.0)          # 0–1000
+    m2 = MasterTeil("p2.wav", dauer=40.0, versatz=48.0)         # 1200–2200, Pause zu kurz angesetzt
+    p.master.teile = [m1, m2]
+    a1, a2 = p.kamera("A").teile
+    a1.versatz, a1.frames, a1.gesamt = 0.0, 900, 1100          # Datei lief bis 1100, Clip gekürzt auf 900
+    a2.versatz = None                                          # zweiter Teil im Korb
+    b = p.kamera("B").teile[0]
+    b.versatz, b.frames = 1190 / 25, 1000                      # hängt an p2 (ragt 10 Bilder vor)
+    p.schnitt = [Abschnitt(0, "A"), Abschnitt(1500, "B")]
+    v = 800                                                     # Vorschlag für a2 (am Ton von p2 gemessen)
+    assert not p.platz_frei(a2, v)
+    traeger, x = p.platz_fuer(a2, v)
+    assert traeger is m2 and x == 300                           # a1 lief (ungekürzt) bis 1100
+    hinten, kams = p.pultton_nach_hinten(m2, x)
+    assert hinten == [m2] and kams == [b]
+    assert (m2.versatz, round(b.versatz * 25), p.schnitt[1].ab) == (60.0, 1490, 1800)
+    assert a1.versatz == 0.0 and p.platz_frei(a2, v + x)

@@ -1137,3 +1137,30 @@ def test_clip_neu_einmessen(fenster):
     assert "Neu eingemessen: Stativ" in f.korb.protokoll.toPlainText()
     f.rueckgaengig()
     assert f.p.kamera("Stativ").teile[0].versatz == pytest.approx(soll + 0.3)
+
+
+def test_platz_schaffen_fuer_ueberlappenden_vorschlag(fenster, monkeypatch):
+    """Zweiter Teil derselben Kamera überlappt: Pultton-Teil 2 samt Anhang nach hinten, Vorschlag liegt dann."""
+    from konzertschnitt.gui import hauptfenster
+    from konzertschnitt.projekt import MasterTeil
+    from konzertschnitt.sync import SyncErgebnis
+    f = fenster
+    p = f.p
+    m1 = p.master.teile[0]                                       # Mischpult.wav 0–150 s
+    m2 = MasterTeil(m1.datei, dauer=40.0, datei_dauer=150.0, versatz=100.0, beginn=0.0)
+    m1.dauer = 60.0                                              # Teil 1: 0–60 s, Teil 2 ab 100 s
+    p.master.teile.append(m2)
+    h1, h2 = p.kamera("Hand").teile                              # H1 ab 4,37 s (Datei bis ~69 s)
+    p.platzieren(h2, None)
+    e = SyncErgebnis(versatz=50.0, ton_versatz=50.0, guete=9.0, streuung_ms=1.0, drift_ppm=0, fenster=5)
+    f.vorschlaege[id(h2)] = (h2, [e], 0)                         # 50–116 s: überlappt H1, Ton über m2
+    f._geister()
+    assert h2.versatz is None and not f.zeitleiste.geister[0][3]
+    monkeypatch.setattr(hauptfenster.QMessageBox, "question", staticmethod(lambda *a, **k: hauptfenster.QMessageBox.Yes))
+    f.platz_schaffen(h2)
+    h1_ende = round(h1.versatz * 25) - h1.beginn + p.datei_frames(h1)
+    assert h2.versatz is not None and round(h2.versatz * 25) == h1_ende           # direkt hinter H1
+    assert m2.versatz == pytest.approx(100.0 + (h1_ende - 1250) / 25)
+    assert "Pause verlängert" in f.korb.protokoll.toPlainText()
+    f.rueckgaengig()
+    assert f.p.master.teile[1].versatz == pytest.approx(100.0)
