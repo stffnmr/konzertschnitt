@@ -9,8 +9,8 @@ import threading
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QToolButton,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollBar,
+                               QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import sync
 from .player import Player
@@ -29,7 +29,9 @@ class AnalyseDialog(QDialog):
         self.resize(900, 620)
         v = QVBoxLayout(self)
         l = QLabel("Angekreuzte Vorschläge werden angewendet. Nichts passiert, bevor du auf "
-                   "„Anwenden“ klickst. Schnitte einer Datei lassen sich vorher in der Clip-Ansicht prüfen.")
+                   "„Anwenden“ klickst. Auch unsichere Stellen (orange) sind angekreuzt: Ein Schnitt zu viel "
+                   "schadet nicht, die Teil-Clips werden danach einzeln eingefügt. Schnitte einer Datei lassen "
+                   "sich vorher in der Clip-Ansicht prüfen.")
         l.setWordWrap(True)
         v.addWidget(l)
         self.baum = QTreeWidget()
@@ -47,8 +49,8 @@ class AnalyseDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        # je Bericht: Liste [frame, grund, angekreuzt]
-        self.schnitte = {id(b): [[f.frame, f.grund, f.sicher] for f in b.funde] for b in berichte}
+        # je Bericht: Liste [frame, grund, angekreuzt, sicher] – auch Unsicheres ist angekreuzt
+        self.schnitte = {id(b): [[f.frame, f.grund, True, f.sicher] for f in b.funde] for b in berichte}
         self.zusammen = {id(b): b.zusammen for b in berichte}
         self._zeigen()
 
@@ -68,9 +70,11 @@ class AnalyseDialog(QDialog):
                 it.setData(0, Qt.UserRole, ("zusammen", b))
                 oben.addChild(it)
             for eintrag in self.schnitte[id(b)]:
-                frame, grund, an = eintrag
-                it = QTreeWidgetItem([f"✂ bei {zeitcode(frame, fps)} – {grund}"])
+                frame, grund, an, sicher = eintrag
+                it = QTreeWidgetItem([f"✂ bei {zeitcode(frame, fps)} – {grund}" + ("" if sicher else "  (unsicher)")])
                 it.setCheckState(0, Qt.Checked if an else Qt.Unchecked)
+                if not sicher:
+                    it.setForeground(0, QColor("#e08020"))
                 it.setData(0, Qt.UserRole, ("schnitt", b, eintrag))
                 oben.addChild(it)
             for hinweis in b.hinweise:
@@ -99,13 +103,9 @@ class AnalyseDialog(QDialog):
         b = self._bericht()
         if b is None:
             return
-        schnitte = [f for f, _, an in self.schnitte[id(b)] if an]
-        d = ClipAnsicht(self.p, b.teil, schnitte, self)
+        d = ClipAnsicht(self.p, b.teil, self.schnitte[id(b)], self)
         if d.exec() == QDialog.Accepted:
-            alt = {f: g for f, g, _ in self.schnitte[id(b)]}
-            self.schnitte[id(b)] = [[f, alt.get(f, "von Hand gesetzt bzw. verschoben"), True] for f in d.schnitte] + \
-                [[f, g, False] for f, g, an in self.schnitte[id(b)] if not an and f not in d.schnitte]
-            self.schnitte[id(b)].sort()
+            self.schnitte[id(b)] = sorted(list(e) for e in d.eintraege)
             self.baum.itemChanged.disconnect(self._haken)
             self._zeigen()
 
@@ -125,93 +125,134 @@ class AnalyseDialog(QDialog):
             zusammen.append((vor_kamera, kette))
         teilen = {}
         for b in self.berichte:
-            frames = [f for f, _, an in self.schnitte[id(b)] if an]
+            frames = [f for f, _, an, _s in self.schnitte[id(b)] if an]
             if frames:
                 teilen[id(b.teil)] = (b.kamera, b.teil, frames)
         return zusammen, teilen
 
 
 class ClipAnsicht(QDialog):
-    """Eine Datei für sich: Video oben, darunter die Clip-Leiste mit den Schnitten."""
+    """Eine Datei für sich: Video oben, Abspiel- und Zoomleiste, darunter die
+    Clip-Leiste mit den Schnitten.
 
-    def __init__(self, projekt, teil, schnitte, parent=None):
+    ``eintraege``: [[frame, grund, an, sicher]] – an = wird geschnitten,
+    sicher = von der Analyse bestätigt. Abgewählte Vorschläge bleiben
+    gestrichelt sichtbar und lassen sich mit C wieder einschalten.
+    Schnitte bewegen sich nur über ihre Anfasser in der Griffleiste; ein
+    Klick ins Lineal oder in die Wellenform setzt nur den Abspielkopf.
+    """
+
+    def __init__(self, projekt, teil, eintraege, parent=None):
         super().__init__(parent)
         self.p = projekt
         self.teil = teil
-        self.schnitte = sorted(schnitte)
+        self.eintraege = sorted(([e, "", True, True] if isinstance(e, int) else list(e)) for e in eintraege)
+        self._anfang = [list(e) for e in self.eintraege]
         self.setWindowTitle(f"Clip ansehen – {teil.name}")
-        self.resize(1200, 760)
+        self.resize(1200, 800)
+        self.fps = float(projekt.fps)
         v = QVBoxLayout(self)
         self.player = Player()
         self.player.setFocusPolicy(Qt.NoFocus)
         v.addWidget(self.player, 1)
-        # Abspielleiste – die Knöpfe nehmen nie den Fokus, damit Leertaste/Pfeile beim Dialog ankommen
+        # Abspiel- und Zoomleiste – die Knöpfe nehmen nie den Fokus, damit die Tasten beim Dialog ankommen
         h = QHBoxLayout()
         self.knoepfe = {}
-        for name, text, tipp, slot in (
-                ("anfang", "⏮", "Zum Clipanfang (Pos1)", lambda: self.springen(0)),
-                ("zurueck", "◀◀", "1 s zurück (Alt+←)", lambda: self._schritt(-round(self.fps))),
-                ("bild_zurueck", "◀|", "Ein Bild zurück (←)", lambda: self._schritt(-1)),
-                ("play", "▶", "Abspielen/Pause (Leertaste)", self.abspielen_umschalten),
-                ("bild_vor", "|▶", "Ein Bild vor (→)", lambda: self._schritt(1)),
-                ("vor", "▶▶", "1 s vor (Alt+→)", lambda: self._schritt(round(self.fps))),
-                ("ende", "⏭", "Zum Clipende (Ende)", lambda: self.springen(self.teil.frames - 1))):
+
+        def knopf(name, text, tipp, slot, breite=34):
             k = QToolButton()
             k.setText(text)
             k.setToolTip(tipp)
             k.setFocusPolicy(Qt.NoFocus)
-            k.setMinimumWidth(44 if name == "play" else 34)
+            k.setMinimumWidth(breite)
             k.clicked.connect(slot)
             h.addWidget(k)
             self.knoepfe[name] = k
+        knopf("anfang", "⏮", "Zum Clipanfang (Pos1)", lambda: self.springen(0))
+        knopf("vorher", "⤒", "Voriger Schnitt/Vorschlag (↑)", lambda: self.nachbar(-1))
+        knopf("zurueck", "◀◀", "1 s zurück (Alt+←)", lambda: self._schritt(-round(self.fps)))
+        knopf("bild_zurueck", "◀|", "Ein Bild zurück (←)", lambda: self._schritt(-1))
+        knopf("play", "▶", "Abspielen/Pause (Leertaste)", self.abspielen_umschalten, 44)
+        knopf("bild_vor", "|▶", "Ein Bild vor (→)", lambda: self._schritt(1))
+        knopf("vor", "▶▶", "1 s vor (Alt+→)", lambda: self._schritt(round(self.fps)))
+        knopf("nachher", "⤓", "Nächster Schnitt/Vorschlag (↓)", lambda: self.nachbar(1))
+        knopf("ende", "⏭", "Zum Clipende (Ende)", lambda: self.springen(self.teil.frames - 1))
         self.zeit = QLabel()
         self.zeit.setFont(QFont("DejaVu Sans Mono", 12, QFont.Bold))
         h.addSpacing(8)
         h.addWidget(self.zeit)
+        h.addSpacing(12)
+        knopf("schnitt", "✂ Schnitt hier", "C: gewählten Schnitt/Vorschlag an den Abspielkopf holen und "
+              "einschalten – ohne Auswahl einen neuen setzen", self.schnitt_hier, 90)
+        knopf("weg", "✗ Nicht schneiden", "Entf: gewählten Schnitt abwählen (Vorschläge bleiben gestrichelt "
+              "sichtbar, eigene verschwinden)", self.schnitt_weg, 90)
         h.addStretch()
+        h.addWidget(QLabel("Zoom"))
+        knopf("zoom_raus", "−", "Herauszoomen (−)", lambda: self.leiste.zoomen(1 / 2))
+        knopf("zoom_rein", "+", "Hineinzoomen (+)", lambda: self.leiste.zoomen(2))
+        knopf("zoom_bild", "Bildgenau", "Einzelne Bilder um den Abspielkopf zeigen (Z)",
+              lambda: self.leiste.zoom_setzen(ClipLeiste.PPF_BILD), 70)
+        knopf("zoom_alles", "Ganzer Clip", "Ganzen Clip zeigen (Strg+0)", lambda: self.leiste.zoom_setzen(None), 80)
         v.addLayout(h)
         self.leiste = ClipLeiste(self)
         v.addWidget(self.leiste)
-        hilfe = QLabel("Leertaste: Abspielen/Pause · ←/→: 1 Bild (Umschalt 5, Alt 1 s) · Pos1/Ende · Klick: Stelle · "
-                       "Anfasser ziehen oder anklicken, dann ←/→ · C: Schnitt hier · Entf: Schnitt weg · "
-                       "Strg+Mausrad: Zoom")
+        self.bildlauf = QScrollBar(Qt.Horizontal)
+        self.bildlauf.setFocusPolicy(Qt.NoFocus)
+        self.bildlauf.valueChanged.connect(self.leiste.links_setzen)
+        v.addWidget(self.bildlauf)
+        self.info = QLabel()                          # Farbe aus der Palette (hell und dunkel lesbar)
+        v.addWidget(self.info)
+        hilfe = QLabel("Leertaste: Abspielen · ←/→: 1 Bild (Umschalt 5, Alt 1 s) · ↑/↓: voriger/nächster Schnitt · "
+                       "C: Schnitt hier · Entf: nicht schneiden · Anfasser oben ziehen: Schnitt verschieben · "
+                       "Klick ins Lineal/in die Welle: nur Abspielkopf · +/−/Z/Strg+0 oder Strg+Mausrad: Zoom · "
+                       "Mausrad: verschieben")
         hilfe.setWordWrap(True)
         hilfe.setStyleSheet("color: #999;")
         v.addWidget(hilfe)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Schnitte übernehmen")
         bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
-        for knopf in bb.buttons():
-            knopf.setFocusPolicy(Qt.NoFocus)          # Leertaste spielt, statt einen Knopf zu drücken
-            knopf.setAutoDefault(False)               # sonst holt sich Qt den Fokus doch für den Standardknopf
-            knopf.setDefault(False)
-        self.setFocusPolicy(Qt.StrongFocus)
+        for k in bb.buttons():
+            k.setFocusPolicy(Qt.NoFocus)          # Leertaste spielt, statt einen Knopf zu drücken
+            k.setAutoDefault(False)               # sonst holt sich Qt den Fokus doch für den Standardknopf
+            k.setDefault(False)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        self._anfang = sorted(schnitte)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.leiste.positionGewaehlt.connect(self.springen)
-        self.fps = float(projekt.fps)
+        self.leiste.ansichtGeaendert.connect(self._bildlauf_anzeigen)
         self.player.laden(projekt.datei(teil.datei), self.fps, [teil.name], start=teil.beginn)
         self.player.ansicht(0, True, titel=teil.name)
         self._anzeigen()
         self.startTimer(40)
         threading.Thread(target=self._welle, daemon=True).start()
 
+    # ---------- Daten ----------
+
+    @property
+    def schnitte(self):
+        """Frames, an denen geschnitten wird."""
+        return [e[0] for e in self.eintraege if e[2]]
+
     def _welle(self):
         env = sync.teil_huellkurve(self.p, self.teil)
         self.leiste.env = env
         self.leiste.update()
 
-    def springen(self, frame):
-        frame = max(0, min(self.teil.frames - 1, int(frame)))
-        self.player.springen(self.teil.beginn + frame)
-        self.leiste.position = frame
-        self.leiste.update()
+    # ---------- Wiedergabe ----------
 
     def showEvent(self, e):
         super().showEvent(e)
         QTimer.singleShot(0, self.setFocus)           # Tasten gehören dem Dialog, nicht einem Knopf
+
+    def springen(self, frame):
+        frame = max(0, min(self.teil.frames - 1, int(frame)))
+        self.player.springen(self.teil.beginn + frame)
+        self.leiste.position = frame
+        self.leiste.zeigen(frame)
+        self.leiste.update()
+        self._anzeigen()
 
     def abspielen_umschalten(self):
         if not self.player.spielt and self.leiste.position >= self.teil.frames - 1:
@@ -222,11 +263,92 @@ class ClipAnsicht(QDialog):
     def _schritt(self, n):
         self.player.pause()
         self.springen(self.leiste.position + n)
+
+    def nachbar(self, richtung):
+        """Zum nächsten/vorigen Schnitt oder Vorschlag springen und ihn wählen."""
+        pos = self.leiste.position
+        ziele = [i for i, e in enumerate(self.eintraege) if (e[0] > pos if richtung > 0 else e[0] < pos)]
+        if not ziele:
+            return
+        i = ziele[0] if richtung > 0 else ziele[-1]
+        self.player.pause()
+        self.leiste.aktiv = i
+        self.springen(self.eintraege[i][0])
+
+    # ---------- Schnitte ----------
+
+    def schnitt_hier(self):
+        """C: gewählten Eintrag an den Abspielkopf holen und einschalten; ohne
+        Auswahl (oder steht dort schon einer) einen neuen setzen bzw. den dortigen einschalten."""
+        pos = self.leiste.position
+        if not 0 < pos < self.teil.frames:
+            return
+        hier = next((i for i, e in enumerate(self.eintraege) if e[0] == pos), None)
+        i = hier if hier is not None else self.leiste.aktiv
+        if i is None:
+            self.eintraege.append([pos, "von Hand gesetzt", True, True])
+        else:
+            self.eintraege[i][0], self.eintraege[i][2] = pos, True
+        self._ordnen(pos)
+
+    def schnitt_weg(self):
+        i = self.leiste.aktiv
+        if i is None:
+            i = next((i for i, e in enumerate(self.eintraege) if e[0] == self.leiste.position), None)
+        if i is None:
+            return
+        if self.eintraege[i][1] == "von Hand gesetzt":
+            del self.eintraege[i]
+            self.leiste.aktiv = None
+        else:
+            self.eintraege[i][2] = False          # Vorschlag bleibt gestrichelt sichtbar
+        self.leiste.update()
         self._anzeigen()
+
+    def schnitt_setzen(self, i, frame):
+        """Anfasser gezogen: Eintrag i nach ``frame`` (zwischen die Nachbarn)."""
+        links = self.eintraege[i - 1][0] + 1 if i > 0 else 1
+        rechts = self.eintraege[i + 1][0] - 1 if i + 1 < len(self.eintraege) else self.teil.frames - 1
+        self.eintraege[i][0] = max(links, min(rechts, int(frame)))
+        self.eintraege[i][2] = True
+
+    def _ordnen(self, frame=None):
+        """Sortieren, doppelte Stellen zusammenfassen; Auswahl bleibt beim Eintrag an ``frame``."""
+        eindeutig = {}
+        for e in sorted(self.eintraege, key=lambda e: (e[0], not e[2])):
+            eindeutig.setdefault(e[0], e)
+        self.eintraege = list(eindeutig.values())
+        if frame is not None:
+            self.leiste.aktiv = next((i for i, e in enumerate(self.eintraege) if e[0] == frame), None)
+        self.leiste.update()
+        self._anzeigen()
+
+    # ---------- Anzeige ----------
 
     def _anzeigen(self):
         self.knoepfe["play"].setText("⏸" if self.player.spielt else "▶")
         self.zeit.setText(f"{zeitcode(self.leiste.position, self.fps)} / {zeitcode(self.teil.frames, self.fps)}")
+        an = len(self.schnitte)
+        text = f"{an} Schnitt(e) → {an + 1} Teil-Clips"
+        aus = sum(1 for e in self.eintraege if not e[2])
+        if aus:
+            text += f" · {aus} Vorschlag/Vorschläge abgewählt (gestrichelt)"
+        i = self.leiste.aktiv
+        if i is not None and i < len(self.eintraege):
+            f, grund, an_, sicher = self.eintraege[i]
+            text += (f"   ▸ gewählt: {zeitcode(f, self.fps)} – {grund or 'Schnitt'}"
+                     + ("" if sicher else " (unsicher)") + ("" if an_ else " – wird NICHT geschnitten"))
+        self.info.setText(text)
+
+    def _bildlauf_anzeigen(self):
+        l = self.leiste
+        sichtbar = int(l.sichtbar)
+        self.bildlauf.blockSignals(True)
+        self.bildlauf.setRange(0, max(0, self.teil.frames - sichtbar))
+        self.bildlauf.setPageStep(max(1, sichtbar))
+        self.bildlauf.setSingleStep(max(1, sichtbar // 20))
+        self.bildlauf.setValue(int(l.links))
+        self.bildlauf.blockSignals(False)
 
     def timerEvent(self, e):
         if self.player.spielt:
@@ -241,6 +363,7 @@ class ClipAnsicht(QDialog):
     def keyPressEvent(self, e):
         l = self.leiste
         k = e.key()
+        mods = e.modifiers()
         if k == Qt.Key_Space:
             self.abspielen_umschalten()
         elif k == Qt.Key_Home:
@@ -248,28 +371,33 @@ class ClipAnsicht(QDialog):
         elif k == Qt.Key_End:
             self._schritt(self.teil.frames - 1 - l.position)
         elif k in (Qt.Key_Left, Qt.Key_Right):
-            n = (1 if k == Qt.Key_Right else -1) * (5 if e.modifiers() & Qt.ShiftModifier else
-                                                    round(self.fps) if e.modifiers() & Qt.AltModifier else 1)
-            if l.aktiv is not None:
-                l.schnitt_ruecken(n)
-            else:
-                self._schritt(n)
+            n = (1 if k == Qt.Key_Right else -1) * (5 if mods & Qt.ShiftModifier else
+                                                    round(self.fps) if mods & Qt.AltModifier else 1)
+            self._schritt(n)                          # Pfeile bewegen immer nur den Abspielkopf
+        elif k in (Qt.Key_Up, Qt.Key_Down):
+            self.nachbar(1 if k == Qt.Key_Down else -1)
         elif k == Qt.Key_C:
-            if 0 < l.position < self.teil.frames and l.position not in self.schnitte:
-                self.schnitte.append(l.position)
-                self.schnitte.sort()
-                l.aktiv = self.schnitte.index(l.position)
-                l.update()
+            self.schnitt_hier()
         elif k in (Qt.Key_Delete, Qt.Key_Backspace):
-            if l.aktiv is not None:
-                del self.schnitte[l.aktiv]
-                l.aktiv = None
-                l.update()
+            self.schnitt_weg()
+        elif k in (Qt.Key_Plus, Qt.Key_Equal):
+            l.zoomen(2)
+        elif k == Qt.Key_Minus:
+            l.zoomen(1 / 2)
+        elif k == Qt.Key_Z:
+            l.zoom_setzen(ClipLeiste.PPF_BILD)
+        elif k == Qt.Key_0 and mods & Qt.ControlModifier:
+            l.zoom_setzen(None)
         elif k in (Qt.Key_Return, Qt.Key_Enter):
             self.accept()
-        elif k == Qt.Key_Escape and sorted(self.schnitte) != self._anfang:
-            if QMessageBox.question(self, "Clip ansehen", "Geänderte Schnitte verwerfen?",
-                                    QMessageBox.Discard | QMessageBox.Cancel) == QMessageBox.Discard:
+        elif k == Qt.Key_Escape:
+            if l.aktiv is not None:
+                l.aktiv = None                        # erst die Auswahl aufheben
+                l.update()
+                self._anzeigen()
+            elif self.eintraege == self._anfang or QMessageBox.question(
+                    self, "Clip ansehen", "Geänderte Schnitte verwerfen?",
+                    QMessageBox.Discard | QMessageBox.Cancel) == QMessageBox.Discard:
                 self.reject()
         else:
             super().keyPressEvent(e)
@@ -280,8 +408,17 @@ class ClipAnsicht(QDialog):
 
 
 class ClipLeiste(QWidget):
+    """Lineal (Klick = Abspielkopf), Griffleiste mit den Anfassern (nur hier
+    lassen sich Schnitte ziehen), Wellenform (Klick = Abspielkopf)."""
     positionGewaehlt = Signal(int)
-    HOEHE = 110
+    ansichtGeaendert = Signal()
+    LINEAL = 22
+    GRIFF = 18
+    HOEHE = 130
+    RAND = 10
+    PPF_BILD = 14.0          # „Bildgenau“: so viele Pixel je Bild
+    PPF_MAX = 40.0
+    TOTZONE = 5              # Pixel – erst ab hier bewegt sich ein Anfasser
 
     def __init__(self, ansicht):
         super().__init__(ansicht)
@@ -294,132 +431,189 @@ class ClipLeiste(QWidget):
         self._ziehen = None
         self.setFixedHeight(self.HOEHE)
         self.setFocusPolicy(Qt.NoFocus)
+        self.setMouseTracking(True)
 
     @property
     def n(self):
         return self.a.teil.frames
 
+    @property
+    def breite(self):
+        return max(1, self.width() - 2 * self.RAND)
+
+    def _ppf_min(self):
+        return max(1e-5, self.breite / self.n)
+
     def _ppf(self):
         if self.ppf is None:
-            self.ppf = max(1e-4, (self.width() - 20) / self.n)
+            self.ppf = self._ppf_min()
         return self.ppf
 
+    @property
+    def sichtbar(self):
+        return self.breite / self._ppf()
+
     def _x(self, f):
-        return 10 + (f - self.links) * self._ppf()
+        return self.RAND + (f - self.links) * self._ppf()
 
     def _f(self, x):
-        return int(round(self.links + (x - 10) / self._ppf()))
+        return int(round(self.links + (x - self.RAND) / self._ppf()))
+
+    def links_setzen(self, links):
+        self.links = max(0.0, min(float(links), max(0.0, self.n - self.sichtbar)))
+        self.update()
+        self.ansichtGeaendert.emit()
 
     def zeigen(self, f):
         x = self._x(f)
-        if x < 10 or x > self.width() - 10:
-            self.links = max(0.0, f - 0.5 * (self.width() - 20) / self._ppf())
+        if x < self.RAND or x > self.width() - self.RAND:
+            self.links_setzen(f - 0.5 * self.sichtbar)
 
-    def schnitt_ruecken(self, n):
-        s = self.a.schnitte
-        i = self.aktiv
-        links = s[i - 1] + 1 if i > 0 else 1
-        rechts = s[i + 1] - 1 if i + 1 < len(s) else self.n - 1
-        s[i] = max(links, min(rechts, s[i] + n))
-        self.positionGewaehlt.emit(s[i])
+    def zoom_setzen(self, ppf, um=None):
+        """Zoom ändern; ``um`` (Standard: Abspielkopf) bleibt an seiner Stelle bzw. kommt in die Mitte."""
+        um = self.position if um is None else um
+        x = self._x(um)
+        if not self.RAND <= x <= self.width() - self.RAND:
+            x = self.RAND + self.breite / 2
+        self.ppf = self._ppf_min() if ppf is None else min(self.PPF_MAX, max(self._ppf_min(), ppf))
+        self.links_setzen(um - (x - self.RAND) / self.ppf)
+
+    def zoomen(self, faktor, um=None):
+        self.zoom_setzen(self._ppf() * faktor, um)
 
     def paintEvent(self, e):
         g = QPainter(self)
         g.fillRect(self.rect(), QColor("#1e1e1e"))
         b, h = self.width(), self.height()
         fps = self.a.fps
+        ppf = self._ppf()
         g.setFont(QFont("DejaVu Sans", 8))
+        L, G = self.LINEAL, self.GRIFF
         # Lineal
-        schritt = next((s for s in (1, 2, 5, 10, 30, 60, 300, 600) if s * fps * self._ppf() > 70), 600)
-        t = int(self.links // (schritt * fps)) * int(schritt * fps)
-        g.setPen(QColor("#999"))
-        while self._x(t) < b:
-            x = self._x(t)
-            if x >= 10:
-                g.drawLine(QPointF(x, 14), QPointF(x, 20))
-                g.drawText(QPointF(x + 2, 12), zeitcode(t, fps)[:-3])
-            t += int(schritt * fps)
+        g.fillRect(0, 0, b, L, QColor("#2a2a2a"))
+        bilder_schritt = next((s for s in (1, 2, 5, 10, 25, 50) if s * ppf > 40), None)
+        if bilder_schritt and ppf >= 4:
+            t = int(self.links // bilder_schritt) * bilder_schritt
+            g.setPen(QColor("#999"))
+            while self._x(t) < b:
+                x = self._x(t)
+                if x >= self.RAND:
+                    g.drawLine(QPointF(x, L - 7), QPointF(x, L))
+                    g.drawText(QPointF(x + 2, 11), zeitcode(t, fps))
+                t += bilder_schritt
+            # jedes Bild ein Strich
+            g.setPen(QColor("#666"))
+            t = int(self.links)
+            while self._x(t) < b:
+                g.drawLine(QPointF(self._x(t), L - 3), QPointF(self._x(t), L))
+                t += 1
+        else:
+            schritt = next((s for s in (1, 2, 5, 10, 30, 60, 300, 600) if s * fps * ppf > 70), 600)
+            t = int(self.links // (schritt * fps)) * int(schritt * fps)
+            g.setPen(QColor("#999"))
+            while self._x(t) < b:
+                x = self._x(t)
+                if x >= self.RAND:
+                    g.drawLine(QPointF(x, L - 7), QPointF(x, L))
+                    g.drawText(QPointF(x + 2, 11), zeitcode(t, fps)[:-3])
+                t += int(schritt * fps)
+        # Griffleiste
+        g.fillRect(0, L, b, G, QColor("#262626"))
         # Clip und Wellenform
-        y0, hh = 24, h - 34
-        g.fillRect(QRectF(self._x(0), y0, self.n * self._ppf(), hh), QColor("#34404a"))
+        y0, hh = L + G, h - L - G - 14
+        g.fillRect(QRectF(self._x(0), y0, self.n * ppf, hh), QColor("#34404a"))
         if self.env is not None and len(self.env):
-            spalten = np.arange(10, b - 10)
-            frames = self.links + (spalten - 10) / self._ppf()
+            spalten = np.arange(self.RAND, b - self.RAND)
+            frames = self.links + (spalten - self.RAND) / ppf
             idx = (frames / fps * 100).astype(np.int64)
-            gueltig = (idx >= 0) & (idx < len(self.env))
+            gueltig = (idx >= 0) & (idx < len(self.env)) & (frames < self.n)
             norm = self.env.max() + 1e-9
-            breite = max(1, int(np.ceil(100 / fps / self._ppf())))
+            breite = max(1, int(np.ceil(100 / fps / ppf)))
             g.setPen(QColor("#5fb0b0"))
             mitte = y0 + hh / 2
             for j in np.nonzero(gueltig)[0]:
                 a = np.sqrt(self.env[idx[j]: idx[j] + breite].max() / norm) * hh / 2
                 g.drawLine(QPointF(spalten[j], mitte - a), QPointF(spalten[j], mitte + a))
-        # Schnitte mit Anfassern
-        for i, f in enumerate(self.a.schnitte):
+        # Schnitte (durchgezogen) und abgewählte Vorschläge (gestrichelt); unsichere orange
+        for i, (f, _, an, sicher) in enumerate(self.a.eintraege):
             x = self._x(f)
+            if x < -10 or x > b + 10:
+                continue
             aktiv = i == self.aktiv
-            farbe = QColor("#ffd200" if aktiv else "#e8e8e8")
-            g.setPen(QPen(farbe, 2 if aktiv else 1))
+            farbe = QColor("#ffd200" if aktiv else "#e8e8e8" if sicher else "#ff9a30")
+            g.setPen(QPen(farbe, 2 if aktiv else 1, Qt.SolidLine if an else Qt.DashLine))
             g.drawLine(QPointF(x, y0), QPointF(x, y0 + hh))
-            g.setPen(QPen(QColor("#000"), 1))
-            g.setBrush(farbe)
-            g.drawPolygon(QPolygonF([QPointF(x - 8, y0 - 2), QPointF(x + 8, y0 - 2), QPointF(x, y0 + 12)]))
+            g.setPen(QPen(QColor("#000") if an else farbe, 1))
+            g.setBrush(farbe if an else Qt.NoBrush)
+            g.drawPolygon(QPolygonF([QPointF(x - 8, L + 1), QPointF(x + 8, L + 1), QPointF(x, L + G - 1)]))
             g.setBrush(Qt.NoBrush)
         # Abspielkopf
         x = self._x(self.position)
         g.setPen(QPen(QColor("#ff4040"), 2))
-        g.drawLine(QPointF(x, 0), QPointF(x, h))
-        g.setPen(QColor("#ccc"))
-        g.drawText(QRectF(10, h - 12, 400, 12), Qt.AlignLeft,
-                   f"{zeitcode(self.position, fps)}  ·  {len(self.a.schnitte)} Schnitt(e) → "
-                   f"{len(self.a.schnitte) + 1} Teile")
+        g.drawLine(QPointF(x, 0), QPointF(x, y0 + hh))
+        g.setPen(QColor("#aaa"))
+        g.drawText(QRectF(self.RAND, h - 13, b, 12), Qt.AlignLeft,
+                   "durchgezogen = wird geschnitten · gestrichelt = abgewählt · orange = unsicher · "
+                   "Anfasser oben ziehen = Schnitt verschieben")
 
     def _anfasser(self, x):
-        nah = [(abs(self._x(f) - x), i) for i, f in enumerate(self.a.schnitte)]
+        nah = [(abs(self._x(f) - x), i) for i, (f, *_r) in enumerate(self.a.eintraege)]
         nah = [x for x in nah if x[0] <= 9]
         return min(nah)[1] if nah else None
 
     def mousePressEvent(self, e):
-        x = e.position().x()
-        i = self._anfasser(x)
-        if i is not None:
+        x, y = e.position().x(), e.position().y()
+        if e.button() == Qt.MiddleButton:
+            self._ziehen = ("schieben", x, self.links)
+            return
+        if self.LINEAL <= y < self.LINEAL + self.GRIFF and (i := self._anfasser(x)) is not None:
+            # Anfasser: wählen und zum Schnitt springen; bewegt wird erst nach der Totzone
             self.aktiv = i
-            self._ziehen = i
-            self.positionGewaehlt.emit(self.a.schnitte[i])
+            self._ziehen = ("anfasser", i, x, False)
+            self.positionGewaehlt.emit(self.a.eintraege[i][0])
         else:
+            # Lineal oder Welle: nur der Abspielkopf
             self.aktiv = None
-            self._ziehen = "kopf"
+            self._ziehen = ("kopf",)
             self.positionGewaehlt.emit(self._f(x))
         self.update()
+        self.a._anzeigen()
 
     def mouseMoveEvent(self, e):
+        x, y = e.position().x(), e.position().y()
         if self._ziehen is None:
+            ueber = self.LINEAL <= y < self.LINEAL + self.GRIFF and self._anfasser(x) is not None
+            self.setCursor(Qt.SizeHorCursor if ueber else Qt.ArrowCursor)
             return
-        f = self._f(e.position().x())
-        if self._ziehen == "kopf":
-            self.positionGewaehlt.emit(f)
-        else:
-            i = self._ziehen
-            s = self.a.schnitte
-            links = s[i - 1] + 1 if i > 0 else 1
-            rechts = s[i + 1] - 1 if i + 1 < len(s) else self.n - 1
-            s[i] = max(links, min(rechts, f))
-            self.positionGewaehlt.emit(s[i])
+        art = self._ziehen[0]
+        if art == "schieben":
+            _, x0, links0 = self._ziehen
+            self.links_setzen(links0 - (x - x0) / self._ppf())
+        elif art == "kopf":
+            self.positionGewaehlt.emit(self._f(x))
+        elif art == "anfasser":
+            _, i, x0, los = self._ziehen
+            if not los and abs(x - x0) < self.TOTZONE:
+                return                                # Zittern beim Anklicken verschiebt nichts
+            self._ziehen = ("anfasser", i, x0, True)
+            self.a.schnitt_setzen(i, self._f(x))
+            self.positionGewaehlt.emit(self.a.eintraege[i][0])
         self.update()
 
     def mouseReleaseEvent(self, e):
+        z = self._ziehen
         self._ziehen = None
+        if z and z[0] == "anfasser" and z[3]:
+            self.a._ordnen(self.a.eintraege[z[1]][0])
 
     def wheelEvent(self, e):
         d = e.angleDelta().y() or e.angleDelta().x()
         if e.modifiers() & Qt.ControlModifier:
-            f = self._f(e.position().x())
-            self.ppf = min(16.0, max((self.width() - 20) / self.n, self._ppf() * (1.25 if d > 0 else 0.8)))
-            self.links = max(0.0, f - (e.position().x() - 10) / self.ppf)
+            self.zoomen(1.25 if d > 0 else 0.8, self._f(e.position().x()))
         else:
-            self.links = max(0.0, self.links - d / 120 * 0.1 * (self.width() - 20) / self._ppf())
-        self.update()
+            self.links_setzen(self.links - d / 120 * 0.1 * self.sichtbar)
 
     def resizeEvent(self, e):
-        if self.ppf is not None and self.ppf < (self.width() - 20) / self.n:
+        if self.ppf is not None and self.ppf < self._ppf_min():
             self.ppf = None
+        self.ansichtGeaendert.emit()

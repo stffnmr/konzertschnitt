@@ -735,63 +735,164 @@ def test_ausrichten_pultton_welle_wandert_mit(sichtbar):
     assert round(m.versatz * 25) == 250
 
 
-def test_clip_ansicht_abspielen_mit_tasten_und_knopf(fenster, monkeypatch):
-    """Leertaste/Pfeile landen beim Dialog (nicht auf „Schnitte übernehmen“), Play-Knopf spielt."""
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QWidget
+class _Video:
+    """Ersatz für den mpv-Player in der Clip-Ansicht."""
+
+    @staticmethod
+    def klasse():
+        from PySide6.QtWidgets import QWidget
+
+        class Video(QWidget):
+            def __init__(self, *a, **k):
+                super().__init__()
+                self.pos, self._spielt = 0, False
+
+            def laden(self, quelle, fps, namen, start=0, lavfi=None):
+                self.pos = start
+
+            def ansicht(self, *a, **k):
+                pass
+
+            def springen(self, f):
+                self.pos = f
+
+            def frame(self):
+                return self.pos
+
+            def abspielen_umschalten(self):
+                self._spielt = not self._spielt
+
+            def pause(self):
+                self._spielt = False
+
+            @property
+            def spielt(self):
+                return self._spielt
+
+            def schliessen(self):
+                pass
+        return Video
+
+
+@pytest.fixture
+def clipansicht(fenster, monkeypatch):
+    from PySide6.QtWidgets import QApplication
 
     from konzertschnitt.gui import analyse
-
-    class Video(QWidget):
-        def __init__(self, *a, **k):
-            super().__init__()
-            self.pos, self._spielt = 0, False
-
-        def laden(self, quelle, fps, namen, start=0, lavfi=None):
-            self.pos = start
-
-        def ansicht(self, *a, **k):
-            pass
-
-        def springen(self, f):
-            self.pos = f
-
-        def frame(self):
-            return self.pos
-
-        def abspielen_umschalten(self):
-            self._spielt = not self._spielt
-
-        def pause(self):
-            self._spielt = False
-
-        @property
-        def spielt(self):
-            return self._spielt
-
-        def schliessen(self):
-            pass
-    monkeypatch.setattr(analyse, "Player", Video)
+    monkeypatch.setattr(analyse, "Player", _Video.klasse())
     monkeypatch.setattr(analyse.sync, "teil_huellkurve", lambda p, t: None)
     t = fenster.p.kamera("Hand").teile[0]
-    d = analyse.ClipAnsicht(fenster.p, t, [500])
-    d.show()
-    for _ in range(5):
-        QApplication.processEvents()
 
-    def taste(k, m=Qt.NoModifier):
-        QTest.keyClick(QApplication.focusWidget() or d, k, m)
+    def oeffnen(eintraege):
+        d = analyse.ClipAnsicht(fenster.p, t, eintraege)
+        d.resize(1200, 800)
+        d.show()
+        for _ in range(5):
+            QApplication.processEvents()
+        return d
+    return oeffnen
+
+
+def _taste(d, k, m=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    QTest.keyClick(QApplication.focusWidget() or d, k, m or Qt.NoModifier)   # wie echte Tastatur
+
+
+def test_clip_ansicht_abspielen_mit_tasten_und_knopf(clipansicht):
+    """Leertaste/Pfeile landen beim Dialog (nicht auf „Schnitte übernehmen“), Play-Knopf spielt."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    d = clipansicht([500])
     assert QApplication.focusWidget() is d
-    taste(Qt.Key_Space)
+    _taste(d, Qt.Key_Space)
     assert d.player.spielt and d.isVisible() and d.knoepfe["play"].text() == "⏸"
-    taste(Qt.Key_Space)
+    _taste(d, Qt.Key_Space)
     assert not d.player.spielt
-    taste(Qt.Key_Right)
-    taste(Qt.Key_Right, Qt.ShiftModifier)
+    _taste(d, Qt.Key_Right)
+    _taste(d, Qt.Key_Right, Qt.ShiftModifier)
     assert d.leiste.position == 6
-    taste(Qt.Key_Left)
+    _taste(d, Qt.Key_Left)
     assert d.leiste.position == 5
     d.knoepfe["play"].click()
     assert d.player.spielt and d.isVisible()
+    d.reject()
+
+
+def test_clip_ansicht_schnitte_nur_am_anfasser(clipansicht):
+    """Klick in Welle/Lineal bewegt nur den Abspielkopf; Anfasser erst nach der Totzone."""
+    d = clipansicht([[500, "Ton springt", True, True], [900, "harter Bildwechsel", True, False]])
+    l = d.leiste
+    l.zoom_setzen(2.0, 500)
+    welle_y = l.LINEAL + l.GRIFF + 30
+    griff_y = l.LINEAL + l.GRIFF / 2
+    _maus(l, "druck", l._x(500), welle_y)            # direkt auf der Schnittlinie in der Welle
+    _maus(l, "zug", l._x(520), welle_y)
+    _maus(l, "los", l._x(520), welle_y)
+    assert d.schnitte == [500, 900] and l.position == 520 and l.aktiv is None
+    _maus(l, "druck", l._x(500), griff_y)            # Anfasser: wählt und springt
+    _maus(l, "zug", l._x(500) + 3, griff_y)          # Zittern
+    _maus(l, "los", l._x(500) + 3, griff_y)
+    assert d.schnitte == [500, 900] and l.aktiv == 0 and l.position == 500
+    _maus(l, "druck", l._x(500), griff_y)
+    _maus(l, "zug", l._x(510), griff_y)
+    _maus(l, "los", l._x(510), griff_y)
+    assert d.schnitte == [510, 900]
+    d.reject()
+
+
+def test_clip_ansicht_vorschlaege_springen_holen_abwaehlen(clipansicht):
+    from PySide6.QtCore import Qt
+    d = clipansicht([[500, "Ton springt", True, True], [900, "harter Bildwechsel", True, False]])
+    l = d.leiste
+    _taste(d, Qt.Key_Down)                            # → 500
+    assert l.position == 500 and l.aktiv == 0
+    _taste(d, Qt.Key_Down)                            # → 900 (unsicher)
+    assert l.position == 900 and l.aktiv == 1 and "unsicher" in d.info.text()
+    _taste(d, Qt.Key_Delete)                          # abwählen: bleibt gestrichelt sichtbar
+    assert d.schnitte == [500] and len(d.eintraege) == 2
+    _taste(d, Qt.Key_Right)
+    _taste(d, Qt.Key_Right)                           # Pfeile: nur Abspielkopf
+    assert l.position == 902 and d.eintraege[1][0] == 900
+    _taste(d, Qt.Key_C)                               # gewählten Vorschlag bildgenau hierher holen
+    assert d.schnitte == [500, 902]
+    _taste(d, Qt.Key_Escape)                          # Auswahl weg
+    assert l.aktiv is None and d.isVisible()
+    _taste(d, Qt.Key_Home)
+    for _ in range(3):
+        _taste(d, Qt.Key_Right, Qt.AltModifier)       # 3 s = 75 Bilder
+    _taste(d, Qt.Key_C)                               # ohne Auswahl: neuer Schnitt
+    assert d.schnitte == [75, 500, 902]
+    _taste(d, Qt.Key_Delete)                          # eigener Schnitt: verschwindet ganz
+    assert d.schnitte == [500, 902] and len(d.eintraege) == 2
+    d.reject()
+
+
+def test_clip_ansicht_zoom(clipansicht):
+    from PySide6.QtCore import Qt
+    d = clipansicht([500])
+    l = d.leiste
+    ganz = l._ppf()
+    d.springen(1000)
+    _taste(d, Qt.Key_Z)                               # bildgenau um den Abspielkopf
+    assert l._ppf() == l.PPF_BILD and l.RAND <= l._x(1000) <= l.width() - l.RAND
+    assert d.bildlauf.maximum() > 0 and abs(d.bildlauf.value() - int(l.links)) <= 1
+    _taste(d, Qt.Key_Minus)
+    assert l._ppf() == l.PPF_BILD / 2
+    d.bildlauf.setValue(0)                            # Bildlaufleiste verschiebt
+    assert l.links == 0
+    _taste(d, Qt.Key_0, Qt.ControlModifier)
+    assert l._ppf() == ganz
+    d.reject()
+
+
+def test_analyse_unsichere_stellen_angekreuzt(fenster):
+    from konzertschnitt.analyse import Bericht, Fund
+    from konzertschnitt.gui.analyse import AnalyseDialog
+    k = fenster.p.kamera("Hand")
+    b = Bericht(kamera=k, teil=k.teile[0], funde=[Fund(300, "Ton springt", True), Fund(800, "Bildwechsel", False)])
+    d = AnalyseDialog(fenster.p, [b])
+    _, teilen = d.ergebnis()
+    assert teilen[id(k.teile[0])][2] == [300, 800]
     d.reject()
