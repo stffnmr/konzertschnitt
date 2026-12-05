@@ -95,3 +95,20 @@ def test_schnittvorschau_bereiche(projekt):
     edl, lavfi = proxy.schnittliste(projekt, bereiche)
     zeiten = (100, 1499, 1500, 2150, 2250)          # Zeit im fertigen Video
     _pruefen(projekt, _bilder(edl, lavfi, zeiten, float(projekt.fps)), projekt.ausgabe_zu_master)
+
+
+def test_vorschlag_in_schnittliste(projekt, monkeypatch):
+    """Probehalber: Vorschlag nur in den freien Stücken der Spur, mit passendem Dateianfang."""
+    from pathlib import Path
+    monkeypatch.setattr(proxy, "clip_pfad", lambda p, d: Path("/proc") / Path(d).name)
+    monkeypatch.setattr(Path, "exists", lambda self: True)
+    k = projekt.kamera("Hand")
+    h1, h2 = k.teile
+    v1 = h1.versatz_frames(projekt.fps)
+    projekt.platzieren(h2, None)                       # H2 liegt im Korb, hat nur einen Vorschlag
+    eintraege = proxy._kamera_spur(projekt, k, [(0, 4000)], "schwarz.mp4", probe=[(h2, v1 + 1000)])
+    proben = [e for e in eintraege if "Hand_H2" in e]
+    assert len(proben) == 1                            # nur hinter H1 (H1 endet bei v1+1625)
+    _, start, laenge = proben[0].rsplit(",", 2)
+    assert float(start) == pytest.approx(625 / 25, abs=1e-6)       # H2 ab seinem 625. Bild
+    assert float(laenge) == pytest.approx((1650 - 625) / 25, abs=1e-6)

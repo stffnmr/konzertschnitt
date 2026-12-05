@@ -493,7 +493,8 @@ class Hauptfenster(QMainWindow):
         pos = self.zeitleiste.position
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
         namen = [k.name for k in self.p.kameras]
-        liste, lavfi = proxy.schnittliste(self.p, self._edl)
+        self._probe_stand = self._probe()
+        liste, lavfi = proxy.schnittliste(self.p, self._edl, probe=self._probe_stand)
         for pl in self._player():
             if pl is self.quelle and not self.quelle_an:
                 continue
@@ -861,7 +862,8 @@ class Hauptfenster(QMainWindow):
         # Hinweis: der nächste sinnvolle Schritt
         if self.vorschlaege:
             hinweis = (f"{len(self.vorschlaege)} Vorschlag/Vorschläge – gestrichelt in der Zeitleiste "
-                       "(rot = überlappt). Doppelklick zeigt ihn, N = nächster Treffer.")
+                       "(rot = überlappt) und probehalber in der Vorschau. Doppelklick: hinspringen, Kamera "
+                       "groß, Kameraton orange über dem Pultton. N = nächster Treffer, dann ✓ oder ✗.")
         elif offen_sel:
             hinweis = f"{len(offen_sel)} gewählte Clip(s) im Korb: per Ton passend einfügen oder beim Ausrichten (A) " \
                       "in die Spur ziehen. Rechtsklick: mehr."
@@ -919,6 +921,18 @@ class Hauptfenster(QMainWindow):
                 aus += [None, "Teilen, in den Korb, entfernen: beim Ausrichten (A) mit entsperrter Spur"]
         return aus
 
+    def _probe(self):
+        """Vorschläge, die probehalber in der Vorschau mitspielen: {Kamera: [(Teil, Start)]}."""
+        p = self.p
+        aus = {}
+        if p:
+            fps = float(p.fps)
+            for t, liste, i in self.vorschlaege.values():
+                if liste and not isinstance(t, MasterTeil):
+                    k = p.spur_von(t)
+                    aus.setdefault(k.name, []).append((t, round(liste[i].lage(p) * fps)))
+        return aus
+
     def _geister(self):
         p = self.p
         geister = []
@@ -937,8 +951,14 @@ class Hauptfenster(QMainWindow):
                     ("" if frei else " · überlappt – N für nächsten Treffer")
                 geister.append((spur, v, v + n, frei, text))
         self.zeitleiste.geister = geister
+        self.zeitleiste.vorschlag_lage = {id(t): round(liste[i].lage(p) * float(p.fps))
+                                          for t, liste, i in self.vorschlaege.values() if liste} if p else {}
         self.zeitleiste.update()
         self._aktionen_zustand()
+        # Vorschläge spielen in der Vorschau mit – bei Änderung Schnittliste neu laden
+        if p and [(k, [(id(t), v) for t, v in l]) for k, l in sorted(self._probe().items())] != \
+                [(k, [(id(t), v) for t, v in l]) for k, l in sorted(getattr(self, "_probe_stand", {}).items())]:
+            self._proxy_fertig()
 
     def _vorschlag_ziele(self):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]
@@ -991,8 +1011,7 @@ class Hauptfenster(QMainWindow):
         self.vorschlaege[id(t)] = (t, liste, i)
         self._geister()
         self.korb.aktualisieren()
-        self.springen(round(liste[i].lage(self.p) * float(self.p.fps)))
-        self.zeitleiste.zeigen(self.zeitleiste.position)
+        self._teil_zeigen(t)
 
     def vorschlag_verwerfen(self):
         for t, _, _ in self._alle_bestaetigen("verwerfen"):
@@ -1015,6 +1034,9 @@ class Hauptfenster(QMainWindow):
         self.springen(max(0, ziel))
         self.zeitleiste.zeigen(self.zeitleiste.position)
         self._clip_gewaehlt(t)
+        k = self.p.spur_von(t)
+        if k is not None:                             # Kamera als Quelle zeigen: Vorschlag groß ansehen
+            self._spur_waehlen(self.p.kameras.index(k))
 
     def _material_geaendert(self):
         """Nach Platzieren/Verschieben: Anzeige erneuern. Die Vorschau ist nur

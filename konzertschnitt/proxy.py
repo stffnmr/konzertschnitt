@@ -131,12 +131,25 @@ def _luecke(fueller, sek):
     return aus
 
 
-def _kamera_spur(projekt, kamera, bereiche, schwarz):
-    """Einträge einer Kameraspur über die Bereiche [(von, bis)] in Frames."""
+def _kamera_spur(projekt, kamera, bereiche, schwarz, probe=()):
+    """Einträge einer Kameraspur über die Bereiche [(von, bis)] in Frames.
+    ``probe``: [(Teil, Start)] – Vorschläge, die probehalber mitspielen; wo sie
+    einen platzierten Clip überlappen, gewinnt der platzierte."""
     fps = float(projekt.fps)
     # Clips ohne fertigen Proxy bleiben solange schwarz (er wird gerade erzeugt)
-    clips = sorted(((t.versatz_frames(projekt.fps), t) for t in kamera.teile
+    clips = sorted(((t.versatz_frames(projekt.fps), 0, t) for t in kamera.teile
                     if t.versatz is not None and clip_pfad(projekt, t.datei).exists()), key=lambda x: x[0])
+    belegt = [(v, v + t.frames) for v, _, t in clips]
+    for t, v in probe:
+        if not clip_pfad(projekt, t.datei).exists():
+            continue
+        # nur die freien Stücke des Vorschlags (als Teil-Clip mit passendem Anfang)
+        stuecke = [(v, v + t.frames)]
+        for a, b in belegt:
+            stuecke = [x for s0, s1 in stuecke for x in ((s0, min(s1, a)), (max(s0, b), s1)) if x[1] > x[0]]
+        for s0, s1 in stuecke:
+            clips.append((s0, 1, _Stueck(t.datei, t.beginn + s0 - v, s1 - s0)))
+    clips = [(v, t) for v, _, t in sorted(clips, key=lambda x: (x[0], x[1]))]
     aus = []
     for von, bis in bereiche:
         pos = von
@@ -151,6 +164,13 @@ def _kamera_spur(projekt, kamera, bereiche, schwarz):
         if bis > pos:
             aus += _luecke(schwarz, (bis - pos) / fps)
     return aus
+
+
+class _Stueck:
+    """Ausschnitt eines Clips für die Schnittliste (nur datei/beginn/frames)."""
+
+    def __init__(self, datei, beginn, frames):
+        self.datei, self.beginn, self.frames = datei, beginn, frames
 
 
 def _ton_spur(projekt, bereiche, stille):
@@ -170,15 +190,16 @@ def _ton_spur(projekt, bereiche, stille):
     return aus
 
 
-def schnittliste(projekt, bereiche=None):
+def schnittliste(projekt, bereiche=None, probe=None):
     """EDL-Datei und lavfi-Graph für mpv. ``bereiche`` (Frames) = nur diese
-    Stücke hintereinander (Schnittvorschau), sonst die ganze Zeitachse."""
+    Stücke hintereinander (Schnittvorschau), sonst die ganze Zeitachse.
+    ``probe`` = {Kameraname: [(Teil, Start)]}: Vorschläge spielen probehalber mit."""
     schwarz, stille = _fueller(projekt)
     ganz = [(0, projekt.master_frames)]
     bereiche = bereiche or ganz
     zeilen = ["# mpv EDL v0", "!new_stream", *_ton_spur(projekt, bereiche, stille)]
     for k in projekt.kameras:
-        zeilen += ["!new_stream", *_kamera_spur(projekt, k, bereiche, schwarz)]
+        zeilen += ["!new_stream", *_kamera_spur(projekt, k, bereiche, schwarz, (probe or {}).get(k.name, ()))]
     pfad = cache_ordner(projekt) / ("mosaik.edl" if bereiche == ganz else "vorschau.edl")
     pfad.write_text("\n".join(zeilen) + "\n")
     return pfad, lavfi(len(projekt.kameras))

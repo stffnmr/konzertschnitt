@@ -186,6 +186,7 @@ class Zeitleiste(QWidget):
         self.auswahl_clips = []   # mehrere markierte Clips (Rechteck, Umschalt+Klick)
         self.clip_env = None      # (Teil, Hüllkurve 100 Hz) – Kameraton über dem Pultton
         self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text)
+        self.vorschlag_lage = {}  # id(Teil) → vorgeschlagener Start (Frames) – für die orange Ton-Welle
         self.teil_finden = lambda _id: (None, None)   # vom Hauptfenster: id → (Teil, Spurindex/None)
         self._ablage = None       # (Teil, Spur, Start) während Ziehen aus dem Korb
         self.setAcceptDrops(True)
@@ -459,9 +460,11 @@ class Zeitleiste(QWidget):
                     g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
         if self.ausrichten:
             self._clips_zeichnen(g, p.master.teile, ym + 1, MASTER - 3, "Master" in self.entsperrt, fuellen=False)
-            if self.clip_env and hasattr(self.clip_env[0], "frames"):
-                # nur Kameraton über den Pultton legen – ein Pultton-Clip zeigt seine Welle ja schon selbst
-                self._clip_welle(g, ym, MASTER - 2)
+        if self.clip_env and hasattr(self.clip_env[0], "frames") and \
+                (self.ausrichten or id(self.clip_env[0]) in self.vorschlag_lage):
+            # Kameraton (orange) über dem Pultton: beim Ausrichten bzw. für einen gewählten Vorschlag
+            # – ein Pultton-Clip zeigt seine Welle ja schon selbst
+            self._clip_welle(g, ym, MASTER - 2)
         for spur, von, bis, frei, text in self.geister + ([self._ablage_geist()] if self._ablage else []):
             y0, h0 = (ym + 1, MASTER - 3) if spur is None else (SPUREN_Y + spur * SPUR + 2, SPUR - 5)
             farbe_g = QColor("#40d080" if frei else "#ff4040")
@@ -665,6 +668,9 @@ class Zeitleiste(QWidget):
         """Hüllkurve des gewählten Clips (orange) über dem Pultton – zum Anlegen von Hand."""
         teil, env = self.clip_env
         mb = self._clip_bereich(teil)
+        if mb is None and id(teil) in self.vorschlag_lage:      # Vorschlag: an seiner vorgeschlagenen Lage
+            v = self.vorschlag_lage[id(teil)]
+            mb = (v, v + teil.frames)
         if not mb or env is None or not len(env):
             return
         fps = float(self.p.fps)

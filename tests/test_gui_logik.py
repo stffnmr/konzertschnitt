@@ -62,12 +62,17 @@ def fenster(synchron, monkeypatch, tmp_path):
     from konzertschnitt.gui import hauptfenster
     monkeypatch.setattr(proxy, "aktuell", lambda p: True)
     monkeypatch.setattr(proxy, "fehlende", lambda p: [])
-    monkeypatch.setattr(proxy, "schnittliste", lambda p, bereiche=None: ("vorschau.edl" if bereiche else "mosaik.edl",
-                                                                         "lavfi"))
+    geladen = []
+
+    def schnittliste(p, bereiche=None, probe=None):
+        geladen.append(probe or {})
+        return ("vorschau.edl" if bereiche else "mosaik.edl", "lavfi")
+    monkeypatch.setattr(proxy, "schnittliste", schnittliste)
     f = hauptfenster.Hauptfenster()
     for alt in (f.programm, f.quelle):
         alt.deleteLater()
     f.programm, f.quelle = FakePlayer(), FakePlayer()
+    f._test_proben = geladen
     # eigene Kopie, damit kein Test das gemeinsame Testprojekt überschreibt
     import shutil
     kopie = tmp_path / "projekt.json"
@@ -1053,3 +1058,21 @@ def test_wiedergabespur_luecke_nach_entfernen(sichtbar):
     farben = {QColor(bild.pixel(x, y)).name() for x in range(int(z._x(50)), int(z._x(950)))}
     assert farben == {"#050505"}
     assert any(QColor(bild.pixel(x, y)).name() != "#050505" for x in range(int(z._x(1100)), int(z._x(1400))))
+
+
+def test_vorschlag_spielt_probehalber_mit(fenster):
+    """Ein Vorschlag liegt noch nicht in der Spur, spielt aber in der Vorschau mit (zum Ansehen)."""
+    from konzertschnitt.sync import SyncErgebnis
+    f = fenster
+    h2 = f.p.kamera("Hand").teile[1]
+    v = round(h2.versatz * 25)
+    f.p.platzieren(h2, None)
+    e = SyncErgebnis(versatz=v / 25, ton_versatz=v / 25, guete=9.0, streuung_ms=0.1, drift_ppm=0, fenster=5)
+    f.vorschlaege[id(h2)] = (h2, [e], 0)
+    f._geister()
+    assert f._test_proben[-1] == {"Hand": [(h2, v)]}
+    assert f.zeitleiste.vorschlag_lage[id(h2)] == v
+    f._teil_zeigen(h2)                                     # Doppelklick im Korb
+    assert f.zeitleiste.position == v and f.zeitleiste.gewaehlt == 0
+    f.vorschlag_verwerfen()
+    assert f._test_proben[-1] == {}
