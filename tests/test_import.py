@@ -173,6 +173,7 @@ def test_pultton_drift_messen_und_angleichen(material, tmp_path):
     p.pfad = tmp_path / "projekt.json"
     sync.projekt_synchronisieren(p, meldung=lambda *_: None)
     p.schneiden(2500, "Stativ")
+    p.kamera("Seite").teile[0].sync["vorlaeufig"] = True         # noch nicht bestätigter Vorschlag
     zeilen, gemeinsam, spanne = sync.drift_messen(p, meldung=lambda *_: None)
     assert gemeinsam == pytest.approx(1000, abs=150) and spanne < 200, zeilen
     sync.tempo_angleichen(p, gemeinsam * 1e-6, meldung=lambda *_: None)
@@ -180,6 +181,7 @@ def test_pultton_drift_messen_und_angleichen(material, tmp_path):
     wahr = _wahre_versaetze(wahrheit)
     for k in p.kameras:
         assert k.teile[0].versatz == pytest.approx(wahr[k.name], abs=0.01), k.name
+    assert p.kamera("Seite").teile[0].sync.get("vorlaeufig")      # bleibt Vorschlag, nur neu eingemessen
     _, rest, _ = sync.drift_messen(p, meldung=lambda *_: None)
     assert abs(rest) < 150
 

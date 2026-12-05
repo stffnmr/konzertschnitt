@@ -511,9 +511,11 @@ def tempo_angleichen(projekt, drift, meldung=print):
                 continue
             e = kand[0]
             alt = t.versatz
+            vorlaeufig = (t.sync or {}).get("vorlaeufig")
             t.versatz = e.versatz
-            t.sync = {**e.als_dict(), "methode": "auto"}
-            zeilen.append(f"  {k.name}: {t.name} neu eingemessen ({(e.versatz - alt) * 1000:+.0f} ms)")
+            t.sync = {**e.als_dict(), "methode": "auto", **({"vorlaeufig": True} if vorlaeufig else {})}
+            zeilen.append(f"  {k.name}: {t.name} neu eingemessen ({(e.versatz - alt) * 1000:+.0f} ms)"
+                          + (" – weiterhin Vorschlag" if vorlaeufig else ""))
     for z in zeilen:
         meldung(z)
     return zeilen
