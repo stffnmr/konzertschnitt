@@ -15,8 +15,8 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Schnittmodus (Strg gedrückt, Mauszeiger „|“): Klick setzt einen Schnitt
 * Schnittmarke (Strg+Alt): folgt der Maus bildgenau, Mausrad = 1 Bild
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
-* Material ausrichten (eigener Modus): Schlösser in den Spurköpfen; in einer
-  entsperrten Spur lassen sich Clips verschieben – nie über einen Nachbarn,
+* Material ausrichten (eigener Modus): nur in diesem Modus lassen sich Clips
+  verschieben – dann in allen Spuren, nie über einen Nachbarn,
   vor den Anfang nur durch Verschieben des ganzen Projekts. Am Clip-Rand
   (Doppelpfeil) kürzen/verlängern, das Bild bleibt dabei synchron. Clips
   rasten an 0, am Abspielkopf und an Nachbarn ein. Umschalt+Ziehen in den
@@ -162,7 +162,6 @@ class Zeitleiste(QWidget):
     gruppeVerschoben = Signal(object, int)   # (markierte Teile, Verschiebung in Frames)
     clipsMarkiert = Signal(int)              # Zahl der markierten Clips (Rechteck/Umschalt+Klick)
     vorschlagAktion = Signal(object, str)    # Vorschlag (Teil): "waehlen"/"zeigen"/"ok"/"weiter"/"weg"
-    sperreUmschalten = Signal(str)           # Kameraname oder "Master"
     ansichtGeaendert = Signal()              # Zoom oder Verschiebung (für Regler/Bildlaufleiste)
 
     def __init__(self, parent=None):
@@ -182,7 +181,6 @@ class Zeitleiste(QWidget):
         self.trimmen = False      # Schnitte bearbeiten: Anfasser zeigen
         self.aktiver_schnitt = None
         self.ausrichten = False   # Material ausrichten
-        self.entsperrt = set()    # Spuren, in denen Clips verschoben werden dürfen
         self.gewaehlter_clip = None
         self.auswahl_clips = []   # mehrere markierte Clips (Rechteck, Umschalt+Klick)
         self.clip_env = None      # (Teil, Hüllkurve 100 Hz) – Kameraton über dem Pultton
@@ -562,17 +560,11 @@ class Zeitleiste(QWidget):
                 g.fillRect(0, y, KOPF, SPUR - 1, QColor("#3d4f6a"))
             g.fillRect(0, y + 4, 6, SPUR - 9, farbe(i))
             g.setPen(QColor("#eee"))
-            g.drawText(QRectF(12, y, KOPF - (82 if self.ausrichten else 60), SPUR), Qt.AlignVCenter, f"{i + 1}  {k.name}")
-            if self.ausrichten:
-                offen = k.name in self.entsperrt
-                self._knopf(g, KOPF - 68, y + 8, "🔓" if offen else "🔒", offen, warn=offen)
+            g.drawText(QRectF(12, y, KOPF - 60, SPUR), Qt.AlignVCenter, f"{i + 1}  {k.name}")
             self._knopf(g, KOPF - 46, y + 8, "👁" if k.sichtbar else "–", k.sichtbar)
             self._knopf(g, KOPF - 24, y + 8, "🔊" if k.ton else "🔇", k.ton)
         g.setPen(QColor("#eee"))
         g.drawText(QRectF(12, ym, KOPF - 40, MASTER), Qt.AlignVCenter, "Pultton")
-        if self.ausrichten:
-            offen = "Master" in self.entsperrt
-            self._knopf(g, KOPF - 46, ym + MASTER / 2 - 10, "🔓" if offen else "🔒", offen, warn=offen)
         self._knopf(g, KOPF - 24, ym + MASTER / 2 - 10, "🔇" if p.master.stumm else "🔊", not p.master.stumm)
         if self.ausrichten:
             g.setPen(QColor("#ffd200"))
@@ -651,7 +643,7 @@ class Zeitleiste(QWidget):
         return v, v + n
 
     def _clips_zeichnen(self, g, teile, y, h, offen, fuellen=True):
-        """Ausrichten: jeder Clip einzeln mit Rahmen und Namen; entsperrt gelb umrandet."""
+        """Ausrichten: jeder Clip einzeln mit Rahmen und Namen (gelb = verschiebbar)."""
         b = self.width()
         for t in teile:
             mb = self._clip_bereich(t)
@@ -887,6 +879,14 @@ class Zeitleiste(QWidget):
             if mb and mb[0] < bis and mb[1] > von:
                 aus.append((max(von, mb[0]), min(bis, mb[1])))
         return sorted(aus)
+
+    @property
+    def entsperrt(self):
+        """Spuren, in denen Clips bewegt werden dürfen: beim Ausrichten alle, sonst keine.
+        (Früher gab es Schlösser je Spur – der Modus selbst ist jetzt die Erlaubnis.)"""
+        if not (self.ausrichten and self.p):
+            return set()
+        return {"Master"} | {k.name for k in self.p.kameras}
 
     def markierte(self):
         """Markierte Clips: die Mehrfachauswahl, sonst der eine gewählte."""
@@ -1259,12 +1259,6 @@ class Zeitleiste(QWidget):
         self.geaendert.emit()
 
     def _kopf_klick(self, art, i, x, y):
-        if self.ausrichten and art == "kamera" and KOPF - 68 <= x < KOPF - 48:
-            self.sperreUmschalten.emit(self.p.kameras[i].name)
-            return
-        if self.ausrichten and art == "master" and KOPF - 46 <= x < KOPF - 26:
-            self.sperreUmschalten.emit("Master")
-            return
         if art == "kamera":
             k = self.p.kameras[i]
             if KOPF - 46 <= x < KOPF - 26:
@@ -1304,6 +1298,8 @@ class Zeitleiste(QWidget):
             teil = self._clip_bei(art, i, frame)
             if teil is not None and len(self.auswahl_clips) > 1 and any(teil is t for t in self.auswahl_clips):
                 n = len(self.auswahl_clips)
+                menue.addAction(f"{n} markierte Clips neu einmessen (nach Ton)\tE",
+                                lambda: self.clipAktion.emit(None, "einmessen"))
                 menue.addAction(f"{n} markierte Clips zurück in den Korb\tEntf",
                                 lambda: self.clipAktion.emit(None, "korb"))
                 menue.addAction(f"{n} markierte Clips aus dem Projekt entfernen\tUmschalt+Entf",
@@ -1316,7 +1312,8 @@ class Zeitleiste(QWidget):
                 self.gewaehlter_clip = teil
                 self.clipGewaehlt.emit(teil)
                 self.update()
-                eintraege = [("Am Abspielkopf teilen\tS", "teilen")]
+                eintraege = ([("Neu einmessen (nach Ton)\tE", "einmessen")] if hasattr(teil, "frames") else []) + \
+                    [("Am Abspielkopf teilen\tS", "teilen")]
                 if hasattr(teil, "frames"):
                     eintraege.append(("Im Schnitteditor teilen …", "schnitteditor"))
                 eintraege += [("Zurück in den Korb\tEntf", "korb"),

@@ -388,7 +388,7 @@ def test_passend_einfuegen_vorschlag_uebernehmen(fenster):
     assert f.p.kamera("Stativ").teile[0].versatz is None
 
 
-def test_ausrichten_sperre_ziehen_grenzen(sichtbar):
+def test_ausrichten_ziehen_nur_im_modus_und_grenzen(sichtbar):
     from konzertschnitt.gui import zeitleiste as zl
     f = sichtbar
     z = f.zeitleiste
@@ -401,12 +401,7 @@ def test_ausrichten_sperre_ziehen_grenzen(sichtbar):
     _maus(z, "zug", x + 200, y)
     _maus(z, "los", x + 200, y)
     assert round(h1.versatz * 25) == v1
-    f.ausrichten_setzen(True)
-    _maus(z, "druck", x, y)                            # Modus an, Spur gesperrt
-    _maus(z, "zug", x + 200, y)
-    _maus(z, "los", x + 200, y)
-    assert round(h1.versatz * 25) == v1 and z.gewaehlter_clip is h1
-    f._sperre("Hand")
+    f.ausrichten_setzen(True)                          # im Modus: verschieben erlaubt (keine Schlösser mehr)
     _maus(z, "druck", x, y)
     _maus(z, "zug", x + 10 * z.ppf, y)                # 10 Bilder nach rechts
     _maus(z, "los", x + 10 * z.ppf, y)
@@ -425,7 +420,6 @@ def test_ausrichten_sperre_ziehen_grenzen(sichtbar):
 def test_ausrichten_vor_den_anfang_und_ablegen(fenster):
     f = fenster
     f.ausrichten_setzen(True)
-    f._sperre("Stativ")
     stativ = f.p.kamera("Stativ").teile[0]
     schnitt = f.p.schnitt[1].ab
     f._clip_verschoben(stativ, -100)                   # vor den Anfang gezogen
@@ -436,7 +430,6 @@ def test_ausrichten_vor_den_anfang_und_ablegen(fenster):
     hand = f.p.kamera("Hand").teile
     h2 = hand[1]
     f.zeitleiste.gewaehlter_clip = h2
-    f._sperre("Hand")
     f.zurueck_in_korb()
     assert h2.versatz is None
     f._clip_verschoben(h2, round(hand[0].versatz * 25) + 10, aus_korb=True)   # auf H1 → abgelehnt
@@ -497,7 +490,6 @@ def test_strg_klick_versetzt_abspielkopf_nie(sichtbar):
     assert f.p.schnitt_bei(700) is not None and f.p.schnitt_bei(3000) is None
     assert z.position == 400                           # der Klick selbst versetzt nichts
     f.ausrichten_setzen(True)                          # auch beim Ausrichten: schneiden statt ziehen
-    f._sperre("Hand")
     h1 = f.p.kamera("Hand").teile[0]
     v = h1.versatz
     f.programm.spielt = False
@@ -580,7 +572,6 @@ def test_review_sicherheit(sichtbar, monkeypatch):
     assert "Rückgängig: Schnitt bei 0:00:40:00 entfernt" in f.korb.protokoll.toPlainText()
     # Totzone
     f.ausrichten_setzen(True)
-    f._sperre("Hand")
     z = f.zeitleiste
     h1 = f.p.kamera("Hand").teile[0]
     v = h1.versatz
@@ -659,7 +650,6 @@ def test_ausrichten_clip_rand_ziehen(sichtbar):
     h1 = f.p.kamera("Hand").teile[0]
     v1, n1 = round(h1.versatz * 25), h1.frames
     f.ausrichten_setzen(True)
-    f._sperre("Hand")
     z.zentrieren(v1 + 20, 4.0)
     y = zl.SPUREN_Y + zl.SPUR / 2
     assert z._rand_bei("kamera", 0, z._x(v1) + 2) == (h1, "anfang")
@@ -687,9 +677,6 @@ def test_ausrichten_pultton_teilen_entfernen_ersetzen(fenster, material, tmp_pat
     assert len(f.p.master.teile) == 1
     f.ausrichten_setzen(True)
     f.zeitleiste.gewaehlter_clip = m
-    f.clip_teilen()                                    # Spur gesperrt: nur Hinweis
-    assert len(f.p.master.teile) == 1
-    f._sperre("Master")
     f.zeitleiste.position = 1000
     f.clip_teilen(m)
     a, b = f.p.master.teile
@@ -721,7 +708,6 @@ def test_ausrichten_pultton_welle_wandert_mit(sichtbar):
     m = f.p.master.teile[0]
     z.teil_envs[m.datei] = sync.teil_huellkurve(f.p, m)
     f.ausrichten_setzen(True)
-    f._sperre("Master")
     z.zentrieren(150, 2.0)
     f._clip_verschoben(m, 200)                          # Pultton 8 s nach hinten
     assert z._pultton_uebergaenge()[0][:2] == (0, 200)  # Lücke vorn, sofort
@@ -922,7 +908,6 @@ def test_platzierten_clip_im_schnitteditor_teilen(fenster, monkeypatch):
     t = f.p.kamera("Hand").teile[0]
     v = round(t.versatz * 25)
     f.ausrichten_setzen(True)
-    f._sperre("Hand")
     f.clip_schnitteditor(t)
     teile = f.p.kamera("Hand").teile
     assert [(x.beginn, x.frames, round(x.versatz * 25)) for x in teile[:3]] == \
@@ -984,7 +969,6 @@ def test_korb_zeigt_nur_moegliche_aktionen(fenster):
     assert "Zum Clip springen" in texte and "Zurück in den Korb" not in texte      # nicht beim Ausrichten
     assert any(isinstance(e, str) for e in f.korb_menue(h1, []))               # Hinweis, wo es geht
     f.ausrichten_setzen(True)
-    f._sperre("Hand")
     texte = [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
     assert "Zurück in den Korb" in texte and "Im Schnitteditor teilen …" in texte
     texte = [e[0] for e in f.korb_menue(h2, []) if isinstance(e, tuple)]
@@ -1000,8 +984,6 @@ def test_ausrichten_rechteck_und_gruppe(sichtbar):
     h1, h2 = f.p.kamera("Hand").teile
     seite = f.p.kamera("Seite").teile[0]
     f.ausrichten_setzen(True)
-    f._sperre("Hand")
-    f._sperre("Seite")
     vh2, vs = round(h2.versatz * 25), round(seite.versatz * 25)
     z.zentrieren(vh2 + 200, 0.5)
     y_hand, y_seite = zl.SPUREN_Y + zl.SPUR / 2, zl.SPUREN_Y + 1.5 * zl.SPUR
@@ -1136,3 +1118,22 @@ def test_seitenleiste_ausblenden(sichtbar):
     f.a_seitenleiste.trigger()
     QtWidgets.QApplication.processEvents()
     assert f.dock.isVisible()
+
+
+def test_clip_neu_einmessen(fenster):
+    """Clip liegt 300 ms daneben → Neu einmessen (E) holt ihn an die Ton-Lage zurück."""
+    f = fenster
+    st = f.p.kamera("Stativ").teile[0]
+    soll = st.versatz
+    st.versatz = soll + 0.3
+    f.zeitleiste.gewaehlter_clip = st
+    f.clip_neu_einmessen()                                # ohne Modus: nur Hinweis
+    assert not f._job and st.versatz == pytest.approx(soll + 0.3)
+    f.ausrichten_setzen(True)
+    f.zeitleiste.gewaehlter_clip = st
+    f.clip_neu_einmessen()
+    _warten(f)
+    assert st.versatz == pytest.approx(soll, abs=0.002)
+    assert "Neu eingemessen: Stativ" in f.korb.protokoll.toPlainText()
+    f.rueckgaengig()
+    assert f.p.kamera("Stativ").teile[0].versatz == pytest.approx(soll + 0.3)

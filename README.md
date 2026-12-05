@@ -35,8 +35,7 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
    gestrichelt in der Spur (rot = überlappt). Übernehmen, nächster Treffer
    (N) oder verwerfen. „Sichere Treffer sofort platzieren“ (Material-Menü) übernimmt die besten sicheren
    ohne einzelne Nachfrage.
-4. **Material ausrichten** (A), nur wenn die Automatik versagt: Spur per 🔒
-   entsperren, Clip ziehen oder bildweise mit ←/→ rücken. Die Wellenform des
+4. **Material ausrichten** (A), nur wenn die Automatik versagt: Clip ziehen oder bildweise mit ←/→ rücken. Die Wellenform des
    Kameratons liegt orange über dem Pultton. Clips lassen sich nicht über
    Nachbarn schieben; wer einen Clip vor den Anfang zieht, schiebt das ganze
    Projekt nach hinten. Danach wird die Vorschau einmal erneuert.
@@ -113,7 +112,7 @@ Kürzeln erzeugt). Das Wichtigste:
 | **Strg+Alt halten** | eigene Schnittmarke folgt der Maus (Mausrad 1 Bild); Klick/C schneidet dort |
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |
 | **T** | Schnitte bearbeiten (Anfasser, ←/→, Leertaste = Schnitt ansehen) |
-| **A** | Material ausrichten (🔒 im Spurkopf, Clips ziehen, Entf = zurück in den Korb) |
+| **A** | Material ausrichten: nur in diesem Modus lassen sich Clips bewegen (ziehen, ←/→, Ränder), Entf = zurück in den Korb, Rechtsklick: neu einmessen, teilen, … |
 | Clip-Rand ziehen (Doppelpfeil) | beim Ausrichten: Clip kürzen/verlängern – das Bild bleibt synchron, nicht über Dateiende oder Nachbarn |
 | S | beim Ausrichten: gewählten Clip am Abspielkopf teilen |
 | Umschalt+Ziehen / Umschalt+Klick in den Spuren | beim Ausrichten: mehrere Clips markieren (Rechteck bzw. dazu/heraus) – gemeinsam ziehen oder ←/→, Entf, Umschalt+Entf; Esc hebt auf |

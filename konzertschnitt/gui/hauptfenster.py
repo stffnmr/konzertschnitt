@@ -10,7 +10,7 @@
   Schnittmarke, die der Maus bildgenau folgt.
 * Materialkorb (links): Import legt nur in den Korb. „Passend einfügen“
   macht Vorschläge, die erst auf Bestätigung platziert werden. Clips
-  verschieben geht nur im Modus „Material ausrichten“ in entsperrten Spuren.
+  verschieben geht nur im Modus „Material ausrichten“.
   Jede Aktion steht im Protokoll.
 
 Speichern passiert automatisch (kurz nach jeder Änderung); Rückgängig hält
@@ -153,7 +153,6 @@ class Hauptfenster(QMainWindow):
         z.clipsMarkiert.connect(lambda n: self.statusBar().showMessage(
             f"{n} Clips markiert – gemeinsam ziehen oder ←/→, Entf = in den Korb, Esc = Markierung aufheben"
             if n > 1 else "", 6000))
-        z.sperreUmschalten.connect(self._sperre)
         z.teil_finden = self._teil_finden
 
         self.status_pos = QLabel()
@@ -248,9 +247,8 @@ class Hauptfenster(QMainWindow):
             teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Anfasser ziehen, ←/→ verschiebt den gewählten Schnitt, "
                           "↑/↓ anderer Schnitt, Leertaste = ansehen · Esc beendet"))
         if self.ausrichten:
-            n = len(self.zeitleiste.entsperrt)
-            teile.append(("#c06010", f"MATERIAL AUSRICHTEN – {n} Spur(en) entsperrt (🔒 im Spurkopf) · Clips ziehen "
-                          "oder ←/→ · Entf = zurück in den Korb · Esc beendet"))
+            teile.append(("#c06010", "MATERIAL AUSRICHTEN – Clips ziehen, ←/→, Ränder ziehen · Rechtsklick: neu "
+                          "einmessen, teilen, … · Entf = zurück in den Korb · Esc beendet"))
         if self.vorschau:
             teile.append(("#2f7a3a", "SCHNITTVORSCHAU – Zeitleiste in Videozeit, Auslassungen zusammengeschoben · V beendet"))
         if not teile:
@@ -372,7 +370,7 @@ class Hauptfenster(QMainWindow):
         self.a_vorschlag_weg = a("Vorschlag &verwerfen", self.vorschlag_verwerfen,
                                  tip="Gewählte (sonst alle) Vorschläge verwerfen")
         self.a_ausrichten = a("Material &ausrichten", lambda an: self.ausrichten_setzen(an), "A",
-                              "Modus: Clips verschieben, aus dem Korb ablegen – nur in entsperrten Spuren")
+                              "Modus: Clips verschieben, kürzen, teilen, neu einmessen, aus dem Korb ablegen – nur in diesem Modus")
         self.a_ausrichten.setCheckable(True)
         self.a_analysieren = a("Material a&nalysieren …", self.material_analysieren,
                                tip="Gewählte Dateien/Kamera: mehrere Takes in einer Datei? Gehören Dateien zusammen?")
@@ -381,9 +379,12 @@ class Hauptfenster(QMainWindow):
                          tip="Wandert der Versatz aller Kameras gleich? Dann geht die Uhr des Pultrekorders falsch")
         self.a_drift.setIconText("Drift prüfen …")
         self.a_zurueck_korb = a("Zurück in den Korb", self.zurueck_in_korb,
-                                tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten, Spur entsperrt)")
+                                tip="Gewählten Clip aus der Spur nehmen (nur beim Ausrichten)")
         self.a_clip_teilen = a("Clip am Abspielkopf &teilen", lambda: self.clip_teilen(), "S",
-                               "Gewählten Clip in zwei Clips teilen (beim Ausrichten, Spur entsperrt)")
+                               "Gewählten Clip in zwei Clips teilen (beim Ausrichten)")
+        self.a_clip_einmessen = a("Clip &neu einmessen (nach Ton)", lambda: self.clip_neu_einmessen(), "E",
+                                  "Gewählten bzw. markierte Kamera-Clips per Ton nahe ihrer Lage (±3 s) neu einmessen "
+                                  "– z. B. nach dem Pultton-Angleich (beim Ausrichten)")
         self.a_clip_entfernen = a("Clip aus dem Projekt &entfernen", lambda: self.clip_entfernen(), "Shift+Del",
                                   "Gewählten Clip (Zeitleiste) bzw. gewählte Dateien im Korb aus dem Projekt nehmen "
                                   "– die Dateien selbst bleiben")
@@ -413,7 +414,7 @@ class Hauptfenster(QMainWindow):
         m = mb.addMenu("&Material")
         for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
                   self.a_vorschlag_weg, self.a_alles_auto, None, self.a_ausrichten, self.a_zurueck_korb,
-                  self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
+                  self.a_clip_einmessen, self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
             m.addSeparator() if x is None else m.addAction(x)
         self.m_kamera = mb.addMenu("&Kamera")
         m = mb.addMenu("&Sync")
@@ -908,6 +909,7 @@ class Hauptfenster(QMainWindow):
         self.a_vorschlag_weg.setEnabled(bool(self.vorschlaege))
         self.a_zurueck_korb.setEnabled(self.ausrichten)
         self.a_clip_teilen.setEnabled(self.ausrichten)
+        self.a_clip_einmessen.setEnabled(self.ausrichten)
         self.a_clip_ersetzen.setEnabled(self.ausrichten)
         self.a_clip_entfernen.setEnabled(bool(p))
         self.a_drift.setEnabled(bool(p and any(t.versatz is not None for k in p.kameras for t in k.teile)))
@@ -1002,14 +1004,15 @@ class Hauptfenster(QMainWindow):
             if kamera:
                 aus.append(("Takes suchen (Material analysieren) …", self.material_analysieren))
             schluessel = self._spur_schluessel(t)
-            if self.ausrichten and schluessel in self.zeitleiste.entsperrt:
+            if self.ausrichten:
                 aus.append(None)
                 if kamera:
-                    aus.append(("Im Schnitteditor teilen …", lambda: self.clip_schnitteditor(t)))
+                    aus += [("Neu einmessen (nach Ton)", lambda: self.clip_neu_einmessen(t)),
+                            ("Im Schnitteditor teilen …", lambda: self.clip_schnitteditor(t))]
                 aus += [("Zurück in den Korb", lambda: (self._clip_gewaehlt(t), self.zurueck_in_korb())),
                         ("Aus dem Projekt entfernen", lambda: self.clip_entfernen(t))]
             else:
-                aus += [None, "Teilen, in den Korb, entfernen: beim Ausrichten (A) mit entsperrter Spur"]
+                aus += [None, "Neu einmessen, teilen, in den Korb, entfernen: im Modus Material ausrichten (A)"]
         return aus
 
     def _geister(self):
@@ -1366,24 +1369,12 @@ class Hauptfenster(QMainWindow):
         self.ausrichten = an
         z = self.zeitleiste
         z.ausrichten = an
-        z.entsperrt = set()
         z.clips_abwaehlen()
-        self.protokoll("Material ausrichten: an – Spuren sind gesperrt, 🔒 im Spurkopf entsperrt"
+        self.protokoll("Material ausrichten: an – Clips lassen sich jetzt verschieben"
                        if an else "Material ausrichten: aus – alle Spuren gesperrt")
         self._aktionen_zustand()
         if not an and self._vorschau_veraltet:
             self.vorschau_aktualisieren()
-        self._modus_anzeigen()
-
-    def _sperre(self, spur):
-        z = self.zeitleiste
-        if spur in z.entsperrt:
-            z.entsperrt.discard(spur)
-            self.protokoll(f"Spur {spur} gesperrt")
-        else:
-            z.entsperrt.add(spur)
-            self.protokoll(f"Spur {spur} entsperrt – Clips lassen sich verschieben")
-        z.update()
         self._modus_anzeigen()
 
     def _spur_schluessel(self, t):
@@ -1474,7 +1465,7 @@ class Hauptfenster(QMainWindow):
         gesperrt = [t for t in ziele if self._spur_schluessel(t) not in self.zeitleiste.entsperrt]
         ziele = [t for t in ziele if not any(t is g for g in gesperrt)]
         if gesperrt:
-            self.statusBar().showMessage("Spur gesperrt – erst 🔒 im Spurkopf entsperren", 4000)
+            self.statusBar().showMessage("Nur im Modus „Material ausrichten“ (A)", 4000)
         if not ziele:
             return
         self._merken()
@@ -1489,7 +1480,7 @@ class Hauptfenster(QMainWindow):
     # ================= Clips bearbeiten (Material ausrichten) =================
 
     def _clip_pruefen(self, t, was):
-        """Clip (sonst der gewählte) in einer entsperrten Spur beim Ausrichten – sonst Hinweis und None."""
+        """Clip (sonst der gewählte), nur beim Ausrichten – sonst Hinweis und None."""
         if not self.p:
             return None
         if not self.ausrichten:
@@ -1500,17 +1491,16 @@ class Hauptfenster(QMainWindow):
             self.statusBar().showMessage(f"{was}: erst einen Clip in der Zeitleiste anklicken", 5000)
             return None
         if self._spur_schluessel(t) not in self.zeitleiste.entsperrt:
-            self.statusBar().showMessage(f"{was}: Spur {self._spur_schluessel(t)} ist gesperrt – "
-                                         "erst 🔒 im Spurkopf entsperren", 6000)
+            self.statusBar().showMessage(f"{was}: nur im Modus „Material ausrichten“ (A)", 6000)
             return None
         return t
 
     def _gruppe_verschoben(self, teile, d):
-        """Mehrere markierte Clips gemeinsam verschieben (alle Spuren entsperrt)."""
+        """Mehrere markierte Clips gemeinsam verschieben (nur beim Ausrichten)."""
         z = self.zeitleiste
         gesperrt = {self._spur_schluessel(t) for t in teile} - z.entsperrt
         if gesperrt:
-            self.statusBar().showMessage(f"Spur {', '.join(sorted(gesperrt))} gesperrt – erst 🔒 entsperren", 5000)
+            self.statusBar().showMessage("Nur im Modus „Material ausrichten“ (A)", 5000)
             return
         self._merken()
         d = self.p.gruppe_verschieben(teile, d)
@@ -1526,7 +1516,75 @@ class Hauptfenster(QMainWindow):
     def _clip_aktion(self, t, was):
         {"teilen": self.clip_teilen, "korb": lambda t: self.zurueck_in_korb(),
          "entfernen": lambda t: self.clip_entfernen(t), "ersetzen": self.clip_ersetzen,
-         "schnitteditor": self.clip_schnitteditor}[was](t)
+         "schnitteditor": self.clip_schnitteditor, "einmessen": self.clip_neu_einmessen}[was](t)
+
+    def clip_neu_einmessen(self, t=None):
+        """Kamera-Clips (gewählt bzw. markiert) per Ton nahe ihrer jetzigen Lage
+        neu einmessen. Nur beim Ausrichten; jeder Clip mit Verschiebung im
+        Protokoll, Strg+Z macht alles in einem Schritt rückgängig."""
+        if t is not None:
+            ziele = [t]
+        else:
+            ziele = self.zeitleiste.markierte()
+        ziele = [x for x in ziele if self._clip_pruefen(x, "Neu einmessen") and not isinstance(x, MasterTeil)]
+        if not ziele:
+            if t is not None and isinstance(t, MasterTeil):
+                self.statusBar().showMessage("Neu einmessen geht nur für Kamera-Clips – der Pultton ist der Bezug", 5000)
+            return
+        p = self.p
+        self.protokoll(f"Neu einmessen: {', '.join(self._teil_name(x) for x in ziele)} …")
+
+        def vorbereiten():
+            kopie = copy.deepcopy(self.p)
+            hin = self._zuordnung(kopie, self.p)
+            return kopie, [(x, hin[id(x)]) for x in ziele if id(x) in hin]
+
+        def aufgabe(arb):
+            kopie, paare = arb.daten
+            if sync.master_noetig(kopie):
+                sync.master_schreiben(kopie, arb.meldung.emit)
+            master = sync.MasterTon(kopie.datei(kopie.master.datei))
+            lager = sync.TonLager(kopie)
+            fps = float(kopie.fps)
+            aus = []
+            for n, (orig, k) in enumerate(paare):
+                arb.meldung.emit(f"Neu einmessen: {self._teil_name(k)} …")
+                aus.append((orig, k.versatz, sync.neu_einmessen(master, lager.ton(k), k.versatz, fps, spanne=3.0)))
+                arb.fortschritt.emit((n + 1) / len(paare))
+            return aus
+
+        def danach(ergebnisse):
+            if self.p is not p:
+                return
+            fps = float(p.fps)
+            gemerkt = False
+            for t, gemessen_bei, e in ergebnisse:
+                name = self._teil_name(t)
+                if t.versatz is None or abs(t.versatz - gemessen_bei) > 1e-9:
+                    self.protokoll(f"Neu einmessen: {name} wurde inzwischen bewegt – nichts geändert")
+                    continue
+                if e is None:
+                    self.protokoll(f"Neu einmessen: {name} – kein verlässlicher Treffer in ±3 s, bleibt liegen")
+                    continue
+                d = round(e.versatz * fps) - round(t.versatz * fps)
+                if not d:
+                    self.protokoll(f"Neu einmessen: {name} liegt schon richtig ({(e.versatz - t.versatz) * 1000:+.0f} ms)")
+                    continue
+                if not p.platz_frei(t, round(e.versatz * fps)):
+                    self.protokoll(f"Neu einmessen: {name} – richtige Lage überlappt einen Nachbarn, bleibt liegen")
+                    continue
+                if not gemerkt:
+                    self._merken("Neu eingemessen")
+                    gemerkt = True
+                vorl = self._ist_vorlaeufig(t)
+                alt = t.versatz
+                t.versatz = float(e.versatz)
+                t.sync = {**e.als_dict(), "methode": "auto", **({"vorlaeufig": True} if vorl else {})}
+                self.protokoll(f"Neu eingemessen: {name} um {(e.versatz - alt) * 1000:+.0f} ms ({d:+d} Bilder), "
+                               f"Lage ±{e.unsicher_ms:.0f} ms, {e.fenster} Fenster"
+                               + (f", {e.ausreisser} Ausreißer verworfen" if e.ausreisser else ""))
+            self._material_geaendert()
+        self._hintergrund("Neu einmessen", aufgabe, danach, vorbereiten=vorbereiten)
 
     def clip_schnitteditor(self, t=None):
         """Platzierten Kamera-Clip im Schnitteditor (Clip ansehen) teilen – ohne
@@ -1589,7 +1647,7 @@ class Hauptfenster(QMainWindow):
 
     def clip_entfernen(self, t=None):
         """Clip ganz aus dem Projekt nehmen: der gewählte Clip der Zeitleiste
-        (beim Ausrichten, Spur entsperrt) oder die im Korb gewählten Dateien.
+        (beim Ausrichten) oder die im Korb gewählten Dateien.
         Die Dateien bleiben auf der Platte; Rückgängig holt sie zurück."""
         if not self.p:
             return
@@ -1605,7 +1663,7 @@ class Hauptfenster(QMainWindow):
         else:
             ziele = [x for x in self.korb.gewaehlte_teile() if x.versatz is None]
             if not ziele:
-                self.statusBar().showMessage("Entfernen: einen Clip in der Zeitleiste (Ausrichten, Spur entsperrt) "
+                self.statusBar().showMessage("Entfernen: einen Clip in der Zeitleiste (beim Ausrichten) "
                                              "oder Dateien im Korb wählen", 6000)
                 return
         if not ziele:
@@ -1674,7 +1732,7 @@ class Hauptfenster(QMainWindow):
         self._material_geaendert()
 
     def _clip_ruecken(self, n):
-        """←/→ beim Ausrichten: gewählten Clip bzw. alle markierten bildweise verschieben (Spur entsperrt)."""
+        """←/→ beim Ausrichten: gewählten Clip bzw. alle markierten bildweise verschieben."""
         markiert = self.zeitleiste.markierte()
         if len(markiert) > 1:
             self._gruppe_verschoben(markiert, n)
@@ -2619,7 +2677,7 @@ class Hauptfenster(QMainWindow):
 HILFE_HTML = """<h2>Konzertschnitt</h2>
 <p><b>Grundsätze:</b> Nichts passiert still automatisch – Vorschläge werden bestätigt, jede Aktion steht im
 Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutscht nur im Modus
-„Material ausrichten“ in einer entsperrten Spur.</p>
+„Material ausrichten“.</p>
 <h3>Maus</h3>
 <table cellspacing=4>
 <tr><td>Klick/Ziehen im Zeitlineal</td><td>Abspielkopf (nur dort)</td></tr>
@@ -2632,7 +2690,7 @@ Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutsch
 <tr><td>Klick auf Spurkopf oder Clip</td><td>Spur wählen (Quellmonitor)</td></tr>
 <tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
 <tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>
-<tr><td>Material ausrichten: 🔒 im Spurkopf</td><td>Spur entsperren; dann Clips ziehen, aus dem Korb ablegen</td></tr>
+<tr><td>Material ausrichten (A)</td><td>Clips ziehen, Ränder ziehen, aus dem Korb ablegen; Rechtsklick: neu einmessen, teilen …</td></tr>
 <tr><td>Rechtsklick</td><td>Kontextmenü (Auslassung, Schwarzblende, Lied-Marker umbenennen/verschieben/löschen)</td></tr>
 <tr><td>Doppelklick auf Lied-Marker</td><td>umbenennen</td></tr>
 <tr><td>Mausrad / Strg+Mausrad / mittlere Taste ziehen</td><td>verschieben / Zoom / verschieben</td></tr>

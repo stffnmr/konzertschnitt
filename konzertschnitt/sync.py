@@ -38,10 +38,12 @@ class SyncErgebnis:
     versatz: float            # Master-Zeit (s) des ersten Videobilds
     ton_versatz: float        # Master-Zeit (s) der ersten Tonprobe
     guete: float              # Abstand Hauptgipfel zu Nebengipfel (> 2 gut)
-    streuung_ms: float        # max. Abweichung der Feinfenster vom Median
+    streuung_ms: float        # typische Abweichung eines Feinfensters (robust, ohne Ausreißer)
     drift_ppm: float          # Steigung der Feinfenster
-    fenster: int              # Zahl verwertbarer Feinfenster
+    fenster: int              # Zahl verwertbarer Feinfenster (ohne Ausreißer)
     bezug: float = 0.0        # projekt.verschoben beim Messen – Lage gilt für diesen Stand
+    unsicher_ms: float = float("nan")   # wie genau die Lage selbst ist (Fehler des Medians)
+    ausreisser: int = 0       # Feinfenster, die woanders hinzeigten (Applaus, Stille …) – verworfen
 
     def lage(self, projekt):
         """Vorgeschlagene Lage, umgerechnet auf den aktuellen Stand (falls das
@@ -56,8 +58,9 @@ class SyncErgebnis:
         frame_ms = 1000 / fps
         if self.guete < 2.0:
             w.append(f"unsicher (Güte {self.guete:.1f})")
-        if self.streuung_ms > frame_ms / 2:
-            w.append(f"Feinfenster streuen um {self.streuung_ms:.1f} ms (Drift oder falsche Stelle?)")
+        genau = self.unsicher_ms if self.unsicher_ms == self.unsicher_ms else self.streuung_ms
+        if genau > frame_ms / 2:
+            w.append(f"Lage nur auf ±{genau:.0f} ms genau (Feinfenster streuen um {self.streuung_ms:.0f} ms)")
         if self.fenster < 2:
             w.append("zu wenig verwertbare Fenster")
         if abs(self.drift_ppm) > 100:
@@ -196,23 +199,42 @@ def _grob_kandidaten(master_env, teil_env, n):
 
 def _auswerten(master, ton, lag_env, guete):
     feine = fein(master.ton, ton, lag_env * BLOCK)
+    ausreisser = 0
+    unsicher = float("nan")
     if feine:
         lags = np.array([l for _, l in feine], dtype=float)
+        pos = np.array([s for s, _ in feine], dtype=float)
+
+        def rest(lg, ps):
+            # gleichmäßige Drift ist kein Messfehler: Abweichung von der Driftgeraden.
+            # Theil-Sen (Median der paarweisen Steigungen) – ein Ausreißer kippt sie nicht.
+            if len(lg) >= 3:
+                i, j = np.triu_indices(len(lg), 1)
+                st = float(np.median((lg[j] - lg[i]) / (ps[j] - ps[i])))
+                ac = float(np.median(lg - st * ps))
+                return lg - (st * ps + ac), st
+            return lg - np.median(lg), 0.0
+        r, steigung = rest(lags, pos)
+        # Ausreißer (ein Fenster auf Applaus/Stille zeigt woanders hin) verwerfen,
+        # statt die ganze Messung daran scheitern zu lassen
+        mad = float(np.median(np.abs(r - np.median(r))))
+        grenze = max(5 * 1.4826 * mad, 0.025 * RATE)      # erst ab 25 ms ist ein Fenster ein Ausreißer
+        gut = np.abs(r - np.median(r)) <= grenze
+        if 2 <= gut.sum() < len(lags):
+            ausreisser = int(len(lags) - gut.sum())
+            lags, pos = lags[gut], pos[gut]
+            r, steigung = rest(lags, pos)
         median = float(np.median(lags))
-        if len(feine) >= 3:
-            # Gleichmäßige Drift ist kein Messfehler: Streuung um die Driftgerade
-            pos = np.array([s for s, _ in feine], dtype=float)
-            steigung, achse = np.polyfit(pos, lags, 1)
-            drift = float(steigung) * 1e6
-            streuung = float(np.max(np.abs(lags - (steigung * pos + achse)))) / RATE * 1000
-        else:
-            drift = 0.0
-            streuung = float(np.max(np.abs(lags - median))) / RATE * 1000
+        drift = steigung * 1e6
+        sigma = 1.4826 * float(np.median(np.abs(r - np.median(r)))) / RATE * 1000
+        streuung = sigma if len(lags) >= 3 else float(np.max(np.abs(r))) / RATE * 1000
+        unsicher = 1.2533 * streuung / np.sqrt(len(lags))
     else:
         median, streuung, drift = float(lag_env * BLOCK), float("nan"), 0.0
+        lags = []
     t = median / RATE
     return SyncErgebnis(versatz=t, ton_versatz=t, guete=guete, streuung_ms=streuung,
-                        drift_ppm=drift, fenster=len(feine))
+                        drift_ppm=drift, fenster=len(lags), unsicher_ms=unsicher, ausreisser=ausreisser)
 
 
 def kandidaten(master: MasterTon, ton, n=3):
@@ -238,7 +260,11 @@ def teil_synchronisieren(master: MasterTon, pfad, info: medien.MedienInfo | None
 
 
 def verlaesslich(e: SyncErgebnis, fps):
-    return e.guete >= 3.0 and e.fenster >= 2 and e.streuung_ms <= 500 / fps
+    """Eindeutiger Treffer, mehrere Feinfenster, und die Lage selbst ist auf ein
+    halbes Bild genau (Fehler des Medians – nicht die Streuung einzelner Fenster,
+    die bei Saalton 10–20 ms beträgt, ohne dass die Lage ungenau wäre)."""
+    genau = e.unsicher_ms if e.unsicher_ms == e.unsicher_ms else e.streuung_ms     # nan → alte Messung
+    return e.guete >= 3.0 and e.fenster >= 2 and genau <= 500 / fps
 
 
 def master_noetig(projekt):
@@ -505,11 +531,10 @@ def tempo_angleichen(projekt, drift, meldung=print):
             if (t.sync or {}).get("methode") != "auto":
                 zeilen.append(f"  {k.name}: {t.name} von Hand ausgerichtet – nur mitskaliert, bitte prüfen")
                 continue
-            kand = [e for e in kandidaten(master, lager.ton(t)) if verlaesslich(e, fps) and abs(e.versatz - t.versatz) < 1.0]
-            if not kand:
+            e = neu_einmessen(master, lager.ton(t), t.versatz, fps, spanne=1.0)
+            if e is None:
                 zeilen.append(f"  {k.name}: {t.name} ließ sich nicht neu einmessen – mitskaliert, bitte prüfen")
                 continue
-            e = kand[0]
             alt = t.versatz
             vorlaeufig = (t.sync or {}).get("vorlaeufig")
             t.versatz = e.versatz
@@ -519,6 +544,13 @@ def tempo_angleichen(projekt, drift, meldung=print):
     for z in zeilen:
         meldung(z)
     return zeilen
+
+
+def neu_einmessen(master, ton, versatz, fps, spanne=3.0):
+    """Clip nahe seiner Lage (±``spanne`` s) per Ton neu einmessen: der
+    verlässliche Treffer, der der jetzigen Lage am nächsten liegt, oder None."""
+    kand = [e for e in kandidaten(master, ton, 5) if verlaesslich(e, fps) and abs(e.versatz - versatz) < spanne]
+    return min(kand, key=lambda e: abs(e.versatz - versatz)) if kand else None
 
 
 def teil_huellkurve(projekt, teil):
