@@ -188,6 +188,7 @@ class Zeitleiste(QWidget):
         self.clip_env = None      # (Teil, Hüllkurve 100 Hz) – Kameraton über dem Pultton
         self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text, Teil)
         self.vorschlag_lage = {}  # id(Teil) → vorgeschlagener Start (Frames) – für die orange Ton-Welle
+        self.vorlaeufig = set()   # id(Teil) vorläufig abgelegter Vorschläge (liegen, noch nicht bestätigt)
         self.teil_finden = lambda _id: (None, None)   # vom Hauptfenster: id → (Teil, Spurindex/None)
         self._ablage = None       # (Teil, Spur, Start) während Ziehen aus dem Korb
         self.setAcceptDrops(True)
@@ -408,6 +409,8 @@ class Zeitleiste(QWidget):
                 mb = self._clip_bereich(tl)
                 if mb:
                     self._balken(g, mb[0], mb[1], y + 4, SPUR - 9, c)
+                    if id(tl) in self.vorlaeufig:
+                        self._vorschlag_rahmen(g, mb, y + 4, SPUR - 9)
             if not self.ausrichten:
                 for _, von, bis, kam in abschnitte:
                     if kam == k.name:
@@ -461,6 +464,10 @@ class Zeitleiste(QWidget):
                     g.drawLine(QPointF(x, ym), QPointF(x, ym + MASTER - 2))
         if self.ausrichten:
             self._clips_zeichnen(g, p.master.teile, ym + 1, MASTER - 3, "Master" in self.entsperrt, fuellen=False)
+        for tl in p.master.teile:
+            mb = self._clip_bereich(tl)
+            if mb and id(tl) in self.vorlaeufig:
+                self._vorschlag_rahmen(g, mb, ym + 1, MASTER - 3)
         if self.clip_env and hasattr(self.clip_env[0], "frames") and \
                 (self.ausrichten or id(self.clip_env[0]) in self.vorschlag_lage):
             # Kameraton (orange) über dem Pultton: beim Ausrichten bzw. für einen gewählten Vorschlag
@@ -701,6 +708,20 @@ class Zeitleiste(QWidget):
         frei = spur is not False and self.p.platz_frei(teil, start)
         return (spur if spur is not False else 0), start, start + n, frei, \
             "hier ablegen" if frei else "belegt – hier nicht", None
+
+    def _vorschlag_rahmen(self, g, mb, y, h):
+        """Vorläufig abgelegter Vorschlag: gestrichelter heller Rahmen und Hinweis."""
+        g.setPen(QPen(QColor("#40d080"), 2, Qt.DashLine))
+        g.setBrush(Qt.NoBrush)
+        for a0, a1 in self.achse.stuecke(*mb):
+            x0, x1 = max(KOPF, self._xa(a0)), min(self.width(), self._xa(a1))
+            if x1 - x0 > 2:
+                g.drawRect(QRectF(x0 + 1, y, x1 - x0 - 2, h))
+                if x1 - x0 > 170:
+                    g.setPen(QColor("#d8ffe8"))
+                    g.drawText(QRectF(x1 - 170, y, 166, h), Qt.AlignVCenter | Qt.AlignRight,
+                               "Vorschlag – Rechtsklick ✓/✗")
+                    g.setPen(QPen(QColor("#40d080"), 2, Qt.DashLine))
 
     def _balken(self, g, von, bis, y, h, pinsel):
         """Master-Intervall als Balken (in der Vorschau ggf. mehrere Stücke)."""
@@ -1257,6 +1278,15 @@ class Zeitleiste(QWidget):
 
     def _kontextmenue(self, e, art, i, frame):
         menue = QMenu(self)
+        vorl = self._clip_bei(art, i, frame) if art in ("kamera", "master") else None
+        if vorl is not None and id(vorl) in self.vorlaeufig:
+            # vorläufig abgelegter Vorschlag: bestätigen, anderer Treffer oder zurück in den Korb
+            self.vorschlagAktion.emit(vorl, "waehlen")
+            menue.addAction("✓ Vorschlag bestätigen", lambda: self.vorschlagAktion.emit(vorl, "ok"))
+            menue.addAction("Nächster Treffer\tN", lambda: self.vorschlagAktion.emit(vorl, "weiter"))
+            menue.addAction("✗ Vorschlag verwerfen (zurück in den Korb)", lambda: self.vorschlagAktion.emit(vorl, "weg"))
+            menue.exec(e.globalPosition().toPoint())
+            return
         geist = self._geist_bei(art, i, frame) if art in ("kamera", "master") else None
         if geist is not None and not (self.ausrichten and self._clip_bei(art, i, frame) is not None):
             self.vorschlagAktion.emit(geist, "waehlen")

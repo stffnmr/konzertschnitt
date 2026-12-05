@@ -176,7 +176,8 @@ class Korb(QWidget):
             e = liste[i]
             lage = e.lage(p)
             frei = p.platz_frei(t, round(lage * fps))
-            text = f"Vorschlag {i + 1}/{len(liste)}, Güte {e.guete:.1f}" + ("" if frei else " – überlappt!")
+            text = f"Vorschlag {i + 1}/{len(liste)}, Güte {e.guete:.1f}" + (
+                " – liegt vorläufig, ✓ bestätigen" if t.versatz is not None else "" if frei else " – überlappt!")
             return zeitcode(round(lage * fps), fps), text, not frei
         if t.versatz is None:
             return "", "im Korb", False

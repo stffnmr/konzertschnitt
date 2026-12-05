@@ -419,7 +419,9 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.projekt_setzen(p, env)
         self._titel()
         self.vorschlaege = {}
+        self._vorschlaege_abgleichen()          # vorläufig abgelegte Vorschläge aus der Projektdatei
         self.ausrichten_setzen(False)
+        self._geister()
         self.korb.aktualisieren()
         self.protokoll(f"Projekt geöffnet: {p.pfad.name}")
         korb = p.im_korb()
@@ -494,8 +496,7 @@ class Hauptfenster(QMainWindow):
         pos = self.zeitleiste.position
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
         namen = [k.name for k in self.p.kameras]
-        self._probe_stand = self._probe()
-        liste, lavfi = proxy.schnittliste(self.p, self._edl, probe=self._probe_stand)
+        liste, lavfi = proxy.schnittliste(self.p, self._edl)
         for pl in self._player():
             if pl is self.quelle and not self.quelle_an:
                 continue
@@ -594,6 +595,7 @@ class Hauptfenster(QMainWindow):
         else:
             self.rueck, self.vor = [], []
         self.vorschlaege = {}
+        self._vorschlaege_abgleichen()
         self._kameras_einrichten()
         self.zeitleiste.projekt_setzen(p, self.zeitleiste.env)
         self._titel()
@@ -751,19 +753,25 @@ class Hauptfenster(QMainWindow):
                 for feld in ("datei", "dauer", "abtastrate", "dateigroesse", "geschrieben"):
                     setattr(self.p.master, feld, getattr(kopie.master, feld))   # Pultton wurde geschrieben
             fps = float(self.p.fps)
+            neue = []
             for ident, liste in erg.items():
                 t = rueck[ident]
                 if t.versatz is not None:          # inzwischen von Hand platziert
                     continue
                 self.vorschlaege[id(t)] = (t, liste, 0)
+                neue.append((t, liste))
+            if any(liste for _, liste in neue):
+                self._merken("Passend einfügen: Vorschläge vorläufig abgelegt")
+            for t, liste in neue:
                 if liste:
                     e = liste[0]
+                    abgelegt = self._vorlaeufig_ablegen(t, liste, 0)
                     self.protokoll(f"Vorschlag {self._teil_name(t)}: {zeitcode(round(e.lage(self.p) * fps), fps)}, "
-                                   f"Güte {e.guete:.1f}" + (f" (+{len(liste) - 1} weitere Treffer)" if len(liste) > 1 else ""))
+                                   f"Güte {e.guete:.1f}" + (f" (+{len(liste) - 1} weitere Treffer)" if len(liste) > 1 else "")
+                                   + (" – liegt vorläufig in der Spur" if abgelegt else " – überlappt, nur angezeigt"))
                 else:
                     self.protokoll(f"Kein Treffer für {self._teil_name(t)} – beim Ausrichten von Hand ablegen")
-            self._geister()
-            self.korb.aktualisieren()
+            self._material_geaendert()
             erster = next((v for v in self.vorschlaege.values() if v[1]), None)
             if erster:
                 self.springen(round(erster[1][erster[2]].lage(self.p) * fps))
@@ -862,9 +870,9 @@ class Hauptfenster(QMainWindow):
             zeilen.append([self.a_analysieren])
         # Hinweis: der nächste sinnvolle Schritt
         if self.vorschlaege:
-            hinweis = (f"{len(self.vorschlaege)} Vorschlag/Vorschläge – gestrichelt in der Zeitleiste "
-                       "(rot = überlappt) und probehalber in der Vorschau. Doppelklick: hinspringen, Kamera "
-                       "groß, Kameraton orange über dem Pultton. N = nächster Treffer, dann ✓ oder ✗.")
+            hinweis = (f"{len(self.vorschlaege)} Vorschlag/Vorschläge liegen vorläufig in der Spur (grün "
+                       "gestrichelt) – ansehen und abspielen wie jeden Clip. Rechtsklick auf den Clip oder hier: "
+                       "✓ bestätigen, N nächster Treffer, ✗ zurück in den Korb. Rot gestrichelt = überlappt.")
         elif offen_sel:
             hinweis = f"{len(offen_sel)} gewählte Clip(s) im Korb: per Ton passend einfügen oder beim Ausrichten (A) " \
                       "in die Spur ziehen. Rechtsklick: mehr."
@@ -922,25 +930,13 @@ class Hauptfenster(QMainWindow):
                 aus += [None, "Teilen, in den Korb, entfernen: beim Ausrichten (A) mit entsperrter Spur"]
         return aus
 
-    def _probe(self):
-        """Vorschläge, die probehalber in der Vorschau mitspielen: {Kamera: [(Teil, Start)]}."""
-        p = self.p
-        aus = {}
-        if p:
-            fps = float(p.fps)
-            for t, liste, i in self.vorschlaege.values():
-                if liste and not isinstance(t, MasterTeil):
-                    k = p.spur_von(t)
-                    aus.setdefault(k.name, []).append((t, round(liste[i].lage(p) * fps)))
-        return aus
-
     def _geister(self):
         p = self.p
         geister = []
         if p:
             fps = float(p.fps)
             for t, liste, i in self.vorschlaege.values():
-                if not liste:
+                if not liste or t.versatz is not None:   # vorläufig abgelegt: liegt als Clip in der Spur
                     continue
                 e = liste[i]
                 v = round(e.lage(p) * fps)
@@ -954,12 +950,9 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.geister = geister
         self.zeitleiste.vorschlag_lage = {id(t): round(liste[i].lage(p) * float(p.fps))
                                           for t, liste, i in self.vorschlaege.values() if liste} if p else {}
+        self.zeitleiste.vorlaeufig = {id(t) for t, _, _ in self.vorschlaege.values() if self._ist_vorlaeufig(t)}
         self.zeitleiste.update()
         self._aktionen_zustand()
-        # Vorschläge spielen in der Vorschau mit – bei Änderung Schnittliste neu laden
-        if p and [(k, [(id(t), v) for t, v in l]) for k, l in sorted(self._probe().items())] != \
-                [(k, [(id(t), v) for t, v in l]) for k, l in sorted(getattr(self, "_probe_stand", {}).items())]:
-            self._proxy_fertig()
 
     def _vorschlag_aktion(self, t, was):
         """Klick/Rechtsklick auf einen Vorschlag in der Spur: nur dieser eine ist gemeint."""
@@ -1007,21 +1000,76 @@ class Hauptfenster(QMainWindow):
             del self.vorschlaege[id(t)]
             if not liste:
                 continue
+            if not gemerkt:
+                self._merken("Vorschläge übernehmen")
+                gemerkt = True
+            if self._ist_vorlaeufig(t):                # liegt schon – nur bestätigen
+                self._info(t).pop("vorlaeufig", None)
+                self.protokoll(f"Platziert: {self._teil_name(t)} bei {zeitcode(round(t.versatz * fps), fps)} (bestätigt)")
+                continue
             e = liste[i]
             lage = e.lage(self.p)
             if not self.p.platz_frei(t, round(lage * fps)):
                 self.protokoll(f"Nicht übernommen: {self._teil_name(t)} überlappt – Vorschlag verworfen")
                 continue
-            if not gemerkt:
-                self._merken("Vorschläge übernehmen")
-                gemerkt = True
-            sync_info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
-                          "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
-                         else {**e.als_dict(), "methode": "auto"})
-            vorn = self.p.platzieren(t, lage, sync_info)
+            vorn = self.p.platzieren(t, lage, self._sync_info(t, e))
             self.protokoll(f"Platziert: {self._teil_name(t)} bei {zeitcode(round(t.versatz * fps), fps)}"
                            + (f" – Projekt rückt {vorn} Bilder nach hinten" if vorn else ""))
         self._material_geaendert()
+
+    # ---------- vorläufig abgelegte Vorschläge ----------
+
+    @staticmethod
+    def _info(t):
+        return t.messung if isinstance(t, MasterTeil) else t.sync
+
+    def _ist_vorlaeufig(self, t):
+        return t.versatz is not None and bool(self._info(t).get("vorlaeufig"))
+
+    @staticmethod
+    def _sync_info(t, e, vorlaeufig=False):
+        info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
+                 "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
+                else {**e.als_dict(), "methode": "auto"})
+        if vorlaeufig:
+            info["vorlaeufig"] = True
+        return info
+
+    def _vorlaeufig_ablegen(self, t, liste, i):
+        """Treffer i vorläufig in die Spur legen – dann ist der Clip überall zu
+        sehen und abzuspielen, bleibt aber Vorschlag, bis er bestätigt wird.
+        Überlappt er, bleibt er im Korb und erscheint nur gestrichelt. True = abgelegt."""
+        p = self.p
+        if self._ist_vorlaeufig(t):
+            p.platzieren(t, None)
+        e = liste[i]
+        v = round(e.lage(p) * float(p.fps))
+        if (isinstance(t, MasterTeil) and v < 0) or not p.platz_frei(t, v):
+            return False
+        p.platzieren(t, e.lage(p), self._sync_info(t, e, vorlaeufig=True))
+        return True
+
+    def _vorschlaege_abgleichen(self):
+        """Nach Öffnen/Rückgängig: vorläufig abgelegte Clips (stehen in der
+        Projektdatei) wieder als Vorschläge führen; Einträge zu verschwundenen
+        Clips fallen weg."""
+        p = self.p
+        if not p:
+            self.vorschlaege = {}
+            return
+        alle = [t for t in p.master.teile] + [t for k in p.kameras for t in k.teile]
+        neu = {}
+        for t in alle:
+            alt = self.vorschlaege.get(id(t))
+            if alt and alt[0] is t:
+                neu[id(t)] = alt
+            elif self._ist_vorlaeufig(t):
+                info = self._info(t)
+                e = sync.SyncErgebnis(versatz=t.versatz, ton_versatz=t.versatz, guete=info.get("guete", 0.0),
+                                      streuung_ms=info.get("streuung_ms", 0.0), drift_ppm=0.0,
+                                      fenster=info.get("fenster", 0), bezug=p.verschoben)
+                neu[id(t)] = (t, [e], 0)
+        self.vorschlaege = neu
 
     def vorschlag_weiter(self):
         ziele = [v for v in self._vorschlag_ziele() if len(v[1]) > 1]
@@ -1030,17 +1078,26 @@ class Hauptfenster(QMainWindow):
             return
         t, liste, i = ziele[0]
         i = (i + 1) % len(liste)
+        self._merken(f"{self._teil_name(t)}: nächster Treffer")
         self.vorschlaege[id(t)] = (t, liste, i)
-        self._geister()
-        self.korb.aktualisieren()
+        abgelegt = self._vorlaeufig_ablegen(t, liste, i)
+        if not abgelegt:
+            self.statusBar().showMessage(f"Treffer {i + 1}/{len(liste)} überlappt – nur gestrichelt angezeigt", 5000)
+        self._material_geaendert()
         self._teil_zeigen(t)
 
     def vorschlag_verwerfen(self):
+        gemerkt = False
         for t, _, _ in self._alle_bestaetigen("verwerfen"):
             del self.vorschlaege[id(t)]
-            self.protokoll(f"Vorschlag verworfen: {self._teil_name(t)}")
-        self._geister()
-        self.korb.aktualisieren()
+            if self._ist_vorlaeufig(t):                # vorläufig abgelegt → zurück in den Korb
+                if not gemerkt:
+                    self._merken("Vorschläge verwerfen")
+                    gemerkt = True
+                self.p.platzieren(t, None)
+                self._info(t).pop("vorlaeufig", None)
+            self.protokoll(f"Vorschlag verworfen: {self._teil_name(t)} – liegt im Korb")
+        self._material_geaendert()
 
     def _teil_zeigen(self, t):
         """Doppelklick im Korb: zum Vorschlag bzw. zum platzierten Clip springen."""
@@ -1341,6 +1398,8 @@ class Hauptfenster(QMainWindow):
         self._merken()
         for t in ziele:
             self.p.platzieren(t, None)
+            self._info(t).pop("vorlaeufig", None)
+            self.vorschlaege.pop(id(t), None)
             self.protokoll(f"Zurück in den Korb: {self._teil_name(t)}")
         self.zeitleiste.clips_abwaehlen()
         self._material_geaendert()
@@ -2160,7 +2219,7 @@ class Hauptfenster(QMainWindow):
         if [k.name for k in self.p.kameras] != vorher_namen:
             self._kameras_einrichten()
             self.zeitleiste.projekt_setzen(self.p, self.zeitleiste.env)
-        self.vorschlaege = {}
+        self._vorschlaege_abgleichen()           # vorläufig abgelegte bleiben Vorschläge
         self.zeitleiste.clips_abwaehlen()
         self._geister()
         self.korb.aktualisieren()

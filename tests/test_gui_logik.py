@@ -375,12 +375,16 @@ def test_passend_einfuegen_vorschlag_uebernehmen(fenster):
     _warten(f)
     t, liste, i = f.vorschlaege[id(stativ)]
     assert liste and abs(liste[0].lage(f.p) - soll) < 0.002
-    assert stativ.versatz is None                      # nur Vorschlag, nichts platziert
-    assert f.zeitleiste.geister and f.zeitleiste.geister[0][3]          # frei
+    # vorläufig abgelegt: liegt (sichtbar, abspielbar), ist aber noch Vorschlag
+    assert abs(stativ.versatz - soll) < 0.002 and stativ.sync.get("vorlaeufig")
+    assert id(stativ) in f.zeitleiste.vorlaeufig and not f.zeitleiste.geister
     f.vorschlag_uebernehmen()
-    assert abs(stativ.versatz - soll) < 0.002 and not f.vorschlaege
+    assert abs(stativ.versatz - soll) < 0.002 and not f.vorschlaege and "vorlaeufig" not in stativ.sync
     assert "Platziert: Stativ" in f.korb.protokoll.toPlainText()
-    f.rueckgaengig()
+    f.rueckgaengig()                                   # zurück zu „vorläufig“ …
+    st = f.p.kamera("Stativ").teile[0]
+    assert st.versatz is not None and st.sync.get("vorlaeufig") and id(st) in f.vorschlaege
+    f.rueckgaengig()                                   # … und in den Korb
     assert f.p.kamera("Stativ").teile[0].versatz is None
 
 
@@ -1060,23 +1064,28 @@ def test_wiedergabespur_luecke_nach_entfernen(sichtbar):
     assert any(QColor(bild.pixel(x, y)).name() != "#050505" for x in range(int(z._x(1100)), int(z._x(1400))))
 
 
-def test_vorschlag_spielt_probehalber_mit(fenster):
-    """Ein Vorschlag liegt noch nicht in der Spur, spielt aber in der Vorschau mit (zum Ansehen)."""
+def test_vorschlag_vorlaeufig_naechster_verwerfen(fenster):
+    """Vorschlag liegt vorläufig; N legt ihn an den nächsten Treffer, ✗ zurück in den Korb."""
     from konzertschnitt.sync import SyncErgebnis
     f = fenster
     h2 = f.p.kamera("Hand").teile[1]
     v = round(h2.versatz * 25)
     f.p.platzieren(h2, None)
-    e = SyncErgebnis(versatz=v / 25, ton_versatz=v / 25, guete=9.0, streuung_ms=0.1, drift_ppm=0, fenster=5)
-    f.vorschlaege[id(h2)] = (h2, [e], 0)
+    tr = [SyncErgebnis(versatz=w / 25, ton_versatz=w / 25, guete=g, streuung_ms=0.1, drift_ppm=0, fenster=5)
+          for w, g in ((v, 9.0), (v + 300, 4.0))]
+    f.vorschlaege[id(h2)] = (h2, tr, 0)
+    assert f._vorlaeufig_ablegen(h2, tr, 0)
     f._geister()
-    assert f._test_proben[-1] == {"Hand": [(h2, v)]}
-    assert f.zeitleiste.vorschlag_lage[id(h2)] == v
-    f._teil_zeigen(h2)                                     # Doppelklick im Korb
-    assert f.zeitleiste.position == v and f.zeitleiste.gewaehlt == 0
+    assert round(h2.versatz * 25) == v and id(h2) in f.zeitleiste.vorlaeufig
+    f.korb.auswaehlen([h2])
+    f.vorschlag_weiter()                                   # N: zweiter Treffer, liegt wieder vorläufig
+    assert round(h2.versatz * 25) == v + 300 and h2.sync.get("vorlaeufig")
+    assert f.zeitleiste.position == v + 300
     f.vorschlag_verwerfen()
-    assert f._test_proben[-1] == {}
-
+    assert h2.versatz is None and not f.vorschlaege and "vorlaeufig" not in h2.sync
+    f.rueckgaengig()                                       # Verwerfen zurück: wieder vorläufig und Vorschlag
+    h2 = f.p.kamera("Hand").teile[1]
+    assert round(h2.versatz * 25) == v + 300 and id(h2) in f.vorschlaege
 
 def test_vorschlag_in_der_spur_anklicken_und_ablegen(sichtbar, monkeypatch):
     """Klick auf den gestrichelten Vorschlag wählt ihn (Spur, Korb); Rechtsklick → übernehmen."""
@@ -1098,3 +1107,20 @@ def test_vorschlag_in_der_spur_anklicken_und_ablegen(sichtbar, monkeypatch):
     assert z.gewaehlt == 2 and f.korb.gewaehlte_teile() == [stativ] and stativ.versatz is None
     f._vorschlag_aktion(stativ, "ok")                     # = Rechtsklick „übernehmen“
     assert round(stativ.versatz * 25) == v and not f.vorschlaege
+
+
+def test_vorlaeufige_vorschlaege_ueberstehen_neues_oeffnen(fenster):
+    from konzertschnitt.sync import SyncErgebnis
+    f = fenster
+    st = f.p.kamera("Stativ").teile[0]
+    v = round(st.versatz * 25)
+    f.p.platzieren(st, None)
+    e = SyncErgebnis(versatz=v / 25, ton_versatz=v / 25, guete=7.5, streuung_ms=0.2, drift_ppm=0, fenster=4)
+    f.vorschlaege[id(st)] = (st, [e], 0)
+    f._vorlaeufig_ablegen(st, [e], 0)
+    f._speichern()
+    f.oeffnen(f.p.pfad)
+    st = f.p.kamera("Stativ").teile[0]
+    assert round(st.versatz * 25) == v and id(st) in f.vorschlaege and id(st) in f.zeitleiste.vorlaeufig
+    f.vorschlag_uebernehmen()
+    assert "vorlaeufig" not in st.sync and not f.vorschlaege
