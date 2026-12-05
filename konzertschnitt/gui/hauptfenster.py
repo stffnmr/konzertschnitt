@@ -157,6 +157,63 @@ class Hauptfenster(QMainWindow):
 
         self.resize(1400, 900)
         self._titel()
+        self._fensterknoepfe()
+
+    # ================= Fenster: Vollbild, Fensterknöpfe, dunkle Titelleiste =================
+
+    def _fensterknoepfe(self):
+        """Im Vollbild gibt es keine Titelleiste – Minimieren, Vollbild und
+        Schließen sitzen dann rechts in der Menüleiste."""
+        leiste = QWidget()
+        h = QHBoxLayout(leiste)
+        h.setContentsMargins(0, 0, 4, 0)
+        h.setSpacing(2)
+        self._fk = {}
+        for name, text, tipp, slot in (("min", "–", "Minimieren", self.showMinimized),
+                                       ("voll", "❐", "Vollbild verlassen (F11)", lambda: self.vollbild_setzen(False)),
+                                       ("zu", "✕", "Beenden (Strg+Q)", self.close)):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tipp)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setAutoRaise(True)
+            b.setMinimumWidth(30)
+            if name == "zu":
+                b.setStyleSheet("QToolButton:hover { background: #c42b1c; color: white; }")
+            b.clicked.connect(slot)
+            h.addWidget(b)
+            self._fk[name] = b
+        self.menuBar().setCornerWidget(leiste, Qt.TopRightCorner)
+        leiste.setVisible(False)
+        self._fk_leiste = leiste
+
+    def vollbild_setzen(self, an):
+        an = bool(an)
+        self.a_vollbild.setChecked(an)
+        self.einstellungen.setValue("vollbild", an)
+        if an:
+            self.showFullScreen()
+        else:
+            self.showNormal()
+            self.showMaximized()
+        self._fk_leiste.setVisible(an)
+        self.menuBar().adjustSize()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._titelleiste_dunkel()
+
+    def _titelleiste_dunkel(self):
+        """Fenstermodus: die Titelleiste des Fenstermanagers dunkel anfordern
+        (Cinnamon/GNOME werten _GTK_THEME_VARIANT aus). Schlägt still fehl,
+        wenn xprop fehlt oder der Fenstermanager das nicht kann."""
+        import shutil
+        import subprocess
+        if sys.platform.startswith("linux") and shutil.which("xprop") and \
+                QApplication.platformName() == "xcb":
+            subprocess.Popen(["xprop", "-id", str(int(self.winId())), "-f", "_GTK_THEME_VARIANT", "8u",
+                              "-set", "_GTK_THEME_VARIANT", "dark"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _player(self):
         return (self.programm, self.quelle)
@@ -274,6 +331,9 @@ class Hauptfenster(QMainWindow):
         self.a_vorschau_modus = a("&Schnittvorschau (Zeit des fertigen Videos)",
                                   lambda an: self.vorschau_setzen(an), "V")
         self.a_vorschau_modus.setCheckable(True)
+        self.a_vollbild = a("&Vollbild", lambda an: self.vollbild_setzen(an), "F11",
+                            "Ganzer Bildschirm ohne Fensterleiste – Fenster-Knöpfe sitzen dann rechts in der Menüleiste")
+        self.a_vollbild.setCheckable(True)
         self.a_quelle_an = a("&Quellmonitor zeigen", lambda an: self.quellmonitor_zeigen(an))
         self.a_quelle_an.setCheckable(True)
         self.a_quelle_an.setChecked(True)
@@ -345,7 +405,7 @@ class Hauptfenster(QMainWindow):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
         for x in (self.a_mosaik, self.a_spur, self.a_tab, self.a_quelle_an, None, self.a_vorschau_modus, None,
-                  self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles):
+                  self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles, None, self.a_vollbild):
             m.addSeparator() if x is None else m.addAction(x)
         mb.addMenu("&Hilfe").addAction(self.a_hilfe)
 
@@ -2908,7 +2968,10 @@ def starten(projekt=None):
     if uebersetzer.load("qtbase_de", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
         app.installTranslator(uebersetzer)          # Standardknöpfe deutsch (Abbrechen, Ja, Nein …)
     fenster = Hauptfenster()
-    fenster.show()
+    if QSettings("konzertschnitt", "konzertschnitt").value("vollbild", True, type=bool):
+        fenster.vollbild_setzen(True)             # startet im Vollbild (F11 schaltet um)
+    else:
+        fenster.showMaximized()
     if projekt:
         QTimer.singleShot(0, lambda: fenster.oeffnen(projekt))
     sys.exit(app.exec())
