@@ -110,6 +110,18 @@ class Korb(QWidget):
 
     # ---------- Anzeige ----------
 
+    def auswaehlen(self, teile):
+        """Genau diese Clips im Baum wählen."""
+        ids = {id(t) for t in teile}
+        self.baum.clearSelection()
+        for i in range(self.baum.topLevelItemCount()):
+            oben = self.baum.topLevelItem(i)
+            for j in range(oben.childCount()):
+                it = oben.child(j)
+                if id(it.data(0, Qt.UserRole)) in ids:
+                    it.setSelected(True)
+                    self.baum.scrollToItem(it)
+
     def hat_fokus(self):
         return self.baum.hasFocus()
 

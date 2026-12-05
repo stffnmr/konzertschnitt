@@ -161,6 +161,7 @@ class Zeitleiste(QWidget):
     clipAktion = Signal(object, str)         # Kontextmenü: (Teil oder None = alle markierten, Aktion)
     gruppeVerschoben = Signal(object, int)   # (markierte Teile, Verschiebung in Frames)
     clipsMarkiert = Signal(int)              # Zahl der markierten Clips (Rechteck/Umschalt+Klick)
+    vorschlagAktion = Signal(object, str)    # Vorschlag (Teil): "waehlen"/"zeigen"/"ok"/"weiter"/"weg"
     sperreUmschalten = Signal(str)           # Kameraname oder "Master"
     ansichtGeaendert = Signal()              # Zoom oder Verschiebung (für Regler/Bildlaufleiste)
 
@@ -185,7 +186,7 @@ class Zeitleiste(QWidget):
         self.gewaehlter_clip = None
         self.auswahl_clips = []   # mehrere markierte Clips (Rechteck, Umschalt+Klick)
         self.clip_env = None      # (Teil, Hüllkurve 100 Hz) – Kameraton über dem Pultton
-        self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text)
+        self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text, Teil)
         self.vorschlag_lage = {}  # id(Teil) → vorgeschlagener Start (Frames) – für die orange Ton-Welle
         self.teil_finden = lambda _id: (None, None)   # vom Hauptfenster: id → (Teil, Spurindex/None)
         self._ablage = None       # (Teil, Spur, Start) während Ziehen aus dem Korb
@@ -465,7 +466,7 @@ class Zeitleiste(QWidget):
             # Kameraton (orange) über dem Pultton: beim Ausrichten bzw. für einen gewählten Vorschlag
             # – ein Pultton-Clip zeigt seine Welle ja schon selbst
             self._clip_welle(g, ym, MASTER - 2)
-        for spur, von, bis, frei, text in self.geister + ([self._ablage_geist()] if self._ablage else []):
+        for spur, von, bis, frei, text, _ in self.geister + ([self._ablage_geist()] if self._ablage else []):
             y0, h0 = (ym + 1, MASTER - 3) if spur is None else (SPUREN_Y + spur * SPUR + 2, SPUR - 5)
             farbe_g = QColor("#40d080" if frei else "#ff4040")
             fuellung = QColor(farbe_g)
@@ -699,7 +700,7 @@ class Zeitleiste(QWidget):
         n = teil.frames if hasattr(teil, "frames") else int(round(teil.dauer * float(self.p.fps)))
         frei = spur is not False and self.p.platz_frei(teil, start)
         return (spur if spur is not False else 0), start, start + n, frei, \
-            "hier ablegen" if frei else "belegt – hier nicht"
+            "hier ablegen" if frei else "belegt – hier nicht", None
 
     def _balken(self, g, von, bis, y, h, pinsel):
         """Master-Intervall als Balken (in der Vorschau ggf. mehrere Stücke)."""
@@ -903,6 +904,14 @@ class Zeitleiste(QWidget):
                     aus.append(t)
         return aus
 
+    def _geist_bei(self, art, i, frame):
+        """Vorschlag (Teil) unter der Maus – gestrichelt in der Spur."""
+        spur = None if art == "master" else i
+        for g_spur, von, bis, _, _, teil in self.geister:
+            if teil is not None and g_spur == spur and von <= frame < bis:
+                return teil
+        return None
+
     def _spur_teile(self, art, i):
         return self.p.master.teile if art == "master" else self.p.kameras[i].teile
 
@@ -995,6 +1004,14 @@ class Zeitleiste(QWidget):
             # Strg+Klick schneidet immer – auch wenn das Fenster die Strg-Taste
             # nicht mitbekommen hat. Der Abspielkopf bleibt, wo er ist.
             self.schnittKlick.emit()
+            return
+        geist = self._geist_bei(art, i, frame) if art in ("kamera", "master") else None
+        if geist is not None and not (self.ausrichten and self._clip_bei(art, i, frame) is not None):
+            # Klick auf einen Vorschlag: wählen (Korb, Quelle, orange Ton-Welle) – nichts wird abgelegt
+            if art == "kamera":
+                self.spurGewaehlt.emit(i, False)
+            self.vorschlagAktion.emit(geist, "waehlen")
+            self.update()
             return
         if self.ausrichten and art in ("kamera", "master") and e.modifiers() & Qt.ShiftModifier:
             # Auswahlrechteck bzw. (ohne Ziehen) Umschalt+Klick = Clip dazu/heraus
@@ -1240,6 +1257,19 @@ class Zeitleiste(QWidget):
 
     def _kontextmenue(self, e, art, i, frame):
         menue = QMenu(self)
+        geist = self._geist_bei(art, i, frame) if art in ("kamera", "master") else None
+        if geist is not None and not (self.ausrichten and self._clip_bei(art, i, frame) is not None):
+            self.vorschlagAktion.emit(geist, "waehlen")
+            frei = next(g[3] for g in self.geister if g[5] is geist)
+            a = menue.addAction("✓ Vorschlag übernehmen (hier ablegen)", lambda: self.vorschlagAktion.emit(geist, "ok"))
+            a.setEnabled(frei)
+            if not frei:
+                menue.addAction("Belegt – hier überlappt der Vorschlag einen Clip").setEnabled(False)
+            menue.addAction("Hinspringen und ansehen", lambda: self.vorschlagAktion.emit(geist, "zeigen"))
+            menue.addAction("Nächster Treffer\tN", lambda: self.vorschlagAktion.emit(geist, "weiter"))
+            menue.addAction("✗ Vorschlag verwerfen", lambda: self.vorschlagAktion.emit(geist, "weg"))
+            menue.exec(e.globalPosition().toPoint())
+            return
         if self.ausrichten and art in ("kamera", "master"):
             teil = self._clip_bei(art, i, frame)
             if teil is not None and len(self.auswahl_clips) > 1 and any(teil is t for t in self.auswahl_clips):

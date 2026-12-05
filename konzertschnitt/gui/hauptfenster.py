@@ -133,6 +133,7 @@ class Hauptfenster(QMainWindow):
         self._env_laeuft = set()
         z.clipAktion.connect(self._clip_aktion)
         z.gruppeVerschoben.connect(self._gruppe_verschoben)
+        z.vorschlagAktion.connect(self._vorschlag_aktion)
         z.clipsMarkiert.connect(lambda n: self.statusBar().showMessage(
             f"{n} Clips markiert – gemeinsam ziehen oder ←/→, Entf = in den Korb, Esc = Markierung aufheben"
             if n > 1 else "", 6000))
@@ -949,7 +950,7 @@ class Hauptfenster(QMainWindow):
                 frei = p.platz_frei(t, v)
                 text = f"{self._teil_name(t)}: Vorschlag {i + 1}/{len(liste)} · Güte {e.guete:.1f}" + \
                     ("" if frei else " · überlappt – N für nächsten Treffer")
-                geister.append((spur, v, v + n, frei, text))
+                geister.append((spur, v, v + n, frei, text, t))
         self.zeitleiste.geister = geister
         self.zeitleiste.vorschlag_lage = {id(t): round(liste[i].lage(p) * float(p.fps))
                                           for t, liste, i in self.vorschlaege.values() if liste} if p else {}
@@ -959,6 +960,27 @@ class Hauptfenster(QMainWindow):
         if p and [(k, [(id(t), v) for t, v in l]) for k, l in sorted(self._probe().items())] != \
                 [(k, [(id(t), v) for t, v in l]) for k, l in sorted(getattr(self, "_probe_stand", {}).items())]:
             self._proxy_fertig()
+
+    def _vorschlag_aktion(self, t, was):
+        """Klick/Rechtsklick auf einen Vorschlag in der Spur: nur dieser eine ist gemeint."""
+        if id(t) not in self.vorschlaege:
+            return
+        self.korb.auswaehlen([t])                     # Übernehmen/Verwerfen/N wirken auf die Auswahl
+        if was == "waehlen":
+            self._clip_gewaehlt(t)                    # orange Ton-Welle über dem Pultton
+            k = self.p.spur_von(t)
+            if k is not None:
+                self._spur_waehlen(self.p.kameras.index(k))
+            self.statusBar().showMessage("Vorschlag gewählt – abspielen und ansehen; Rechtsklick: übernehmen, "
+                                         "nächster Treffer, verwerfen", 6000)
+        elif was == "zeigen":
+            self._teil_zeigen(t)
+        elif was == "ok":
+            self.vorschlag_uebernehmen()
+        elif was == "weiter":
+            self.vorschlag_weiter()
+        elif was == "weg":
+            self.vorschlag_verwerfen()
 
     def _vorschlag_ziele(self):
         gewaehlt = [self.vorschlaege[id(t)] for t in self.korb.gewaehlte_teile() if id(t) in self.vorschlaege]

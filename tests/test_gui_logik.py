@@ -1076,3 +1076,25 @@ def test_vorschlag_spielt_probehalber_mit(fenster):
     assert f.zeitleiste.position == v and f.zeitleiste.gewaehlt == 0
     f.vorschlag_verwerfen()
     assert f._test_proben[-1] == {}
+
+
+def test_vorschlag_in_der_spur_anklicken_und_ablegen(sichtbar, monkeypatch):
+    """Klick auf den gestrichelten Vorschlag wählt ihn (Spur, Korb); Rechtsklick → übernehmen."""
+    from PySide6.QtCore import Qt
+    from konzertschnitt.gui import zeitleiste as zl
+    from konzertschnitt.sync import SyncErgebnis
+    f = sichtbar
+    z = f.zeitleiste
+    stativ = f.p.kamera("Stativ").teile[0]
+    v = round(stativ.versatz * 25)
+    f.p.platzieren(stativ, None)
+    e = SyncErgebnis(versatz=v / 25, ton_versatz=v / 25, guete=9.0, streuung_ms=0.1, drift_ppm=0, fenster=5)
+    f.vorschlaege[id(stativ)] = (stativ, [e], 0)
+    f._geister()
+    z.alles_zeigen()
+    y = zl.SPUREN_Y + 2.5 * zl.SPUR                       # Spur 3 = Stativ
+    _maus(z, "druck", z._x(v + 500), y)
+    _maus(z, "los", z._x(v + 500), y)
+    assert z.gewaehlt == 2 and f.korb.gewaehlte_teile() == [stativ] and stativ.versatz is None
+    f._vorschlag_aktion(stativ, "ok")                     # = Rechtsklick „übernehmen“
+    assert round(stativ.versatz * 25) == v and not f.vorschlaege
