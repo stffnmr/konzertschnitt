@@ -3,19 +3,21 @@ Kameras, mit Zustand je Clip (im Korb, Vorschlag, platziert) – und das
 Protokoll, in dem jede Aktion eine Zeile bekommt.
 
 Der Korb entscheidet nichts selbst. Er zeigt an und ruft die Aktionen des
-Hauptfensters auf (Passend einfügen, Übernehmen, Verwerfen …). Unter dem Baum
+Hauptfensters auf (Passend einfügen, Takes suchen …). Über Vorschläge wird
+am Clip in der Zeitleiste entschieden (✓ → ✗), nicht hier. Unter dem Baum
 stehen nur die Knöpfe, die im aktuellen Zustand und für die aktuelle Auswahl
 etwas tun, dazu ein Hinweis zum nächsten Schritt; Rechtsklick auf einen Clip
 zeigt, was mit genau diesem Clip geht. Clips lassen sich im Modus „Material
-ausrichten“ von hier in ihre Spur ziehen.
+ausrichten“ von hier in ihre Spur ziehen. F2 bzw. Rechtsklick benennt einen
+Clip um (leer = wieder der Dateiname).
 """
 
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QProgressBar, QSizePolicy, QTabWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QProgressBar, QSizePolicy, QTabWidget,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .zeitleiste import MIME, farbe, zeitcode
@@ -29,18 +31,23 @@ class _Baum(QTreeWidget):
         self.korb = korb
         self.setDragEnabled(True)
         self.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.EditKeyPressed)   # F2 = umbenennen; Doppelklick springt
+
+    def edit(self, index, trigger=None, event=None):
+        """Umbenennen geht nur in der Spalte Material."""
+        if trigger is None:
+            return super().edit(index)
+        return super().edit(index.siblingAtColumn(0), trigger, event)
 
     def keyPressEvent(self, e):
-        """Im Korb: Entf verwirft die gewählten Vorschläge, Enter springt zum Clip."""
+        """Im Korb: Umschalt+Entf entfernt aus dem Projekt, Enter springt zum Clip."""
         f = self.korb.f
         if e.key() == Qt.Key_Delete and e.modifiers() & Qt.ShiftModifier:
             f.clip_entfernen()
             return
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
-            if any(id(t) in f.vorschlaege for t in self.korb.gewaehlte_teile()):
-                f.vorschlag_verwerfen()
-            else:
-                f.statusBar().showMessage("Entf im Korb verwirft gewählte Vorschläge – es ist keiner gewählt", 3000)
+            f.statusBar().showMessage("Umschalt+Entf entfernt gewählte Clips aus dem Projekt – über Vorschläge "
+                                      "entscheidest du am Clip in der Zeitleiste (✓ → ✗)", 4000)
             return
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
             item = self.currentItem()
@@ -114,6 +121,8 @@ class Korb(QWidget):
         self.baum.setContextMenuPolicy(Qt.CustomContextMenu)
         self.baum.customContextMenuRequested.connect(self._kontextmenue)
         self.baum.itemSelectionChanged.connect(lambda: self.f._aktionen_zustand())
+        self.baum.itemChanged.connect(self._umbenannt)
+        self._bauen = False
         sv.addWidget(self.baum, 1)
         self.hinweis = QLabel()
         self.hinweis.setWordWrap(True)
@@ -152,6 +161,24 @@ class Korb(QWidget):
                     it.setSelected(True)
                     self.baum.scrollToItem(it)
 
+    def umbenennen(self, teil):
+        """Namen dieses Clips direkt im Baum bearbeiten (wie F2)."""
+        for i in range(self.baum.topLevelItemCount()):
+            oben = self.baum.topLevelItem(i)
+            for j in range(oben.childCount()):
+                it = oben.child(j)
+                if it.data(0, Qt.UserRole) is teil:
+                    self.baum.setCurrentItem(it, 0)
+                    self.baum.editItem(it, 0)
+                    return
+
+    def _umbenannt(self, item, spalte):
+        t = item.data(0, Qt.UserRole)
+        if self._bauen or spalte != 0 or t is None:
+            return
+        # erst nach dem Signal: das Umbenennen baut den Baum neu auf
+        QTimer.singleShot(0, lambda t=t, text=item.text(0): self.f.clip_umbenennen(t, text))
+
     def hat_fokus(self):
         return self.baum.hasFocus()
 
@@ -167,8 +194,16 @@ class Korb(QWidget):
         return list({id(t): t for t in aus}.values())
 
     def aktualisieren(self):
-        p = self.f.p
         offen = {id(t) for t in self.gewaehlte_teile()}
+        self._bauen = True
+        try:
+            self._aufbauen(offen)
+        finally:
+            self._bauen = False
+        self.f._aktionen_zustand()
+
+    def _aufbauen(self, offen):
+        p = self.f.p
         self.baum.clear()
         if not p:
             return
@@ -183,7 +218,7 @@ class Korb(QWidget):
             self.baum.addTopLevelItem(oben)
             for t in sorted(teile, key=lambda t: (t.versatz is not None, t.versatz or 0, getattr(t, "beginn", 0))):
                 lage, zustand, rot = self._zustand(p, t, fps)
-                name_t = t.name if hasattr(t, "name") else Path(t.datei).name
+                name_t = t.name if hasattr(t, "name") else (t.titel or Path(t.datei).name)
                 sek = t.frames / fps if hasattr(t, "frames") else t.dauer / p.master.tempo
                 it = _Eintrag([name_t, _dauer(sek), lage, zustand])
                 it.setData(0, Qt.UserRole, t)
@@ -191,7 +226,8 @@ class Korb(QWidget):
                 it.setData(1, SORT, sek)
                 it.setData(2, SORT, (t.versatz is not None, t.versatz or 0.0, getattr(t, "beginn", 0)))
                 it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
-                it.setToolTip(0, t.datei)
+                it.setFlags(it.flags() | Qt.ItemIsEditable)
+                it.setToolTip(0, t.datei + ("" if not t.titel else f"\nName: {t.titel}") + "\nF2: umbenennen")
                 if rot:
                     it.setForeground(3, QColor("#e05050"))
                 elif t.versatz is None and id(t) not in self.f.vorschlaege:
@@ -200,7 +236,6 @@ class Korb(QWidget):
                 if id(t) in offen:
                     it.setSelected(True)
             oben.setExpanded(True)
-        self.f._aktionen_zustand()
 
     def _zustand(self, p, t, fps):
         """(Lage, Zustand, Warnung?) für die Anzeige."""

@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
+from PySide6.QtWidgets import QInputDialog, QMenu, QToolTip, QWidget
 
 MIME = "application/x-konzertschnitt-teil"     # Ziehen aus dem Korb
 
@@ -48,6 +48,7 @@ GRIFF = 18           # Leiste für die Schnitt-Anfasser
 WIEDER = 40          # Wiedergabespur
 LUFT = 6
 SPUR = 36
+KNOPF_B = 22         # Knöpfe ✓ → ✗ an Vorschlägen
 MASTER = 56
 MARKER = 22
 WIEDER_Y = LINEAL + GRIFF
@@ -187,6 +188,7 @@ class Zeitleiste(QWidget):
         self.geister = []         # Vorschläge: (spur_index oder None, von, bis, frei, text, Teil)
         self.vorschlag_lage = {}  # id(Teil) → vorgeschlagener Start (Frames) – für die orange Ton-Welle
         self.vorlaeufig = set()   # id(Teil) vorläufig abgelegter Vorschläge (liegen, noch nicht bestätigt)
+        self.vorschlag_mehr = set()   # id(Teil) der Vorschläge mit weiteren Treffern (→ möglich)
         self.teil_finden = lambda _id: (None, None)   # vom Hauptfenster: id → (Teil, Spurindex/None)
         self._ablage = None       # (Teil, Spur, Start) während Ziehen aus dem Korb
         self.setAcceptDrops(True)
@@ -483,6 +485,7 @@ class Zeitleiste(QWidget):
                 if x1 >= KOPF and x0 <= b:
                     g.drawRect(QRectF(max(KOPF, x0), y0, min(b, x1) - max(KOPF, x0), h0))
                     g.drawText(QRectF(max(KOPF, x0) + 4, y0, 400, h0), Qt.AlignVCenter, text)
+        self._knoepfe_zeichnen(g)
 
         # Marker
         yk = ym + MASTER
@@ -660,7 +663,7 @@ class Zeitleiste(QWidget):
                 g.drawRect(r)
                 if r.width() > 40:
                     g.setPen(QColor("#fff" if fuellen else "#cfe"))
-                    name = t.name if hasattr(t, "name") else Path(t.datei).name
+                    name = t.name if hasattr(t, "name") else (t.titel or Path(t.datei).name)
                     g.drawText(r.adjusted(4, 0, -2, 0), Qt.AlignVCenter, name)
                     g.setPen(QPen(QColor("#ffffff" if gewaehlt else "#ffd200" if offen else "#000"), 2 if gewaehlt else 1))
 
@@ -709,11 +712,67 @@ class Zeitleiste(QWidget):
             x0, x1 = max(KOPF, self._xa(a0)), min(self.width(), self._xa(a1))
             if x1 - x0 > 2:
                 g.drawRect(QRectF(x0 + 1, y, x1 - x0 - 2, h))
-                if x1 - x0 > 170:
+                if x1 - x0 > 3 * KNOPF_B + 90:
                     g.setPen(QColor("#d8ffe8"))
-                    g.drawText(QRectF(x1 - 170, y, 166, h), Qt.AlignVCenter | Qt.AlignRight,
-                               "Vorschlag – Rechtsklick ✓/✗")
+                    g.drawText(QRectF(x1 - 3 * KNOPF_B - 90, y, 78, h), Qt.AlignVCenter | Qt.AlignRight, "Vorschlag")
                     g.setPen(QPen(QColor("#40d080"), 2, Qt.DashLine))
+
+    def vorschlag_knoepfe(self):
+        """Knöpfe ✓ → ✗ am rechten Ende jedes Vorschlags – reicht er über den
+        Rand hinaus, am rechten Rand: [(Rechteck, Teil, Aktion, möglich, Tipp)]."""
+        if not self.p:
+            return []
+        b = self.width()
+        ym = SPUREN_Y + len(self.p.kameras) * SPUR
+        ziele = []
+        for i, k in enumerate(self.p.kameras):
+            ziele += [(t, SPUREN_Y + i * SPUR + 4, SPUR - 9, True) for t in k.teile if id(t) in self.vorlaeufig]
+        ziele += [(t, ym + 1, MASTER - 3, True) for t in self.p.master.teile if id(t) in self.vorlaeufig]
+        ziele += [(t, ym + 1 if spur is None else SPUREN_Y + spur * SPUR + 2, MASTER - 3 if spur is None else SPUR - 5,
+                   frei) for spur, _, _, frei, _, t in self.geister if t is not None]
+        aus = []
+        for t, y, h, frei in ziele:
+            mb = self._clip_bereich(t) if id(t) in self.vorlaeufig else \
+                next((von, bis) for _, von, bis, _, _, x in self.geister if x is t)
+            if not mb:
+                continue
+            sicht = [(max(KOPF, self._xa(a0)), min(b, self._xa(a1))) for a0, a1 in self.achse.stuecke(*mb)]
+            sicht = [(x0, x1) for x0, x1 in sicht if x1 > x0]
+            if not sicht:
+                continue
+            x0, x1 = sicht[-1]
+            breit = 3 * KNOPF_B + 4
+            links = max(min(x1, b - 4) - 3 - breit, x0 + 3)
+            kh = min(h - 6, 22)
+            ky = y + (h - kh) / 2
+            mehr = id(t) in self.vorschlag_mehr
+            for j, (akt, moeglich, tipp) in enumerate((
+                    ("ok", frei, "Vorschlag bestätigen – der Clip bleibt hier liegen" if frei else
+                     "Belegt: überlappt einen Clip – Rechtsklick: Platz schaffen, oder → nächster Treffer"),
+                    ("weiter", mehr, "Nächster Treffer (N)" if mehr else "Kein weiterer Treffer"),
+                    ("weg", True, "Verwerfen – zurück in den Korb"))):
+                aus.append((QRectF(links + j * (KNOPF_B + 2), ky, KNOPF_B, kh), t, akt, moeglich, tipp))
+        return aus
+
+    def _knopf_bei(self, pos):
+        return next((k for k in self.vorschlag_knoepfe() if k[0].contains(pos)), None)
+
+    def _knoepfe_zeichnen(self, g):
+        zeichen = {"ok": ("✓", "#2f8f55"), "weiter": ("→", "#3d6fb0"), "weg": ("✗", "#a84040")}
+        maus = self._maus
+        g.setFont(QFont("DejaVu Sans", 10, QFont.Bold))
+        for r, _, akt, moeglich, _ in self.vorschlag_knoepfe():
+            text, grund = zeichen[akt]
+            c = QColor(grund if moeglich else "#3a3a3a")
+            if moeglich and maus is not None and r.contains(maus):
+                c = c.lighter(140)
+            g.setPen(QPen(QColor("#111"), 1))
+            g.setBrush(c)
+            g.drawRoundedRect(r, 3, 3)
+            g.setPen(QColor("#fff" if moeglich else "#777"))
+            g.drawText(r, Qt.AlignCenter, text)
+        g.setBrush(Qt.NoBrush)
+        g.setFont(QFont("DejaVu Sans", 9))
 
     def _balken(self, g, von, bis, y, h, pinsel):
         """Master-Intervall als Balken (in der Vorschau ggf. mehrere Stücke)."""
@@ -826,6 +885,11 @@ class Zeitleiste(QWidget):
         return beste[1] if beste else None
 
     def _cursor(self, pos):
+        knopf = self._knopf_bei(pos) if pos is not None and not self._ziehen else None
+        self.setToolTip(knopf[4] if knopf else "")
+        if knopf:
+            self.setCursor(Qt.PointingHandCursor)
+            return
         if self.schneidemodus:
             self.setCursor(schneide_cursor())
             return
@@ -1016,6 +1080,13 @@ class Zeitleiste(QWidget):
             self._kopf_klick(art, i, x, y)
             return
         frame = self._frame(x)
+        if e.button() == Qt.LeftButton and (knopf := self._knopf_bei(e.position())) is not None:
+            _, teil, akt, moeglich, tipp = knopf
+            if moeglich:
+                self.vorschlagAktion.emit(teil, akt)
+            else:
+                QToolTip.showText(e.globalPosition().toPoint(), tipp, self)
+            return
         if e.button() == Qt.RightButton:
             self._kontextmenue(e, art, i, frame)
             return

@@ -30,8 +30,9 @@ from pathlib import Path
 from . import medien
 
 GLEICH = object()                # schneiden(): Kamera nicht ändern
-FORMAT_VERSION = 5              # 2: leere Abschnitte, 3: Pultton in Teilen, 4: Korb, Teil-Clips (beginn),
-                                # 5: Pultton-Teile kürzbar (beginn/datei_dauer), Kamera-Dateilänge (gesamt)
+FORMAT_VERSION = 6              # 2: leere Abschnitte, 3: Pultton in Teilen, 4: Korb, Teil-Clips (beginn),
+                                # 5: Pultton-Teile kürzbar (beginn/datei_dauer), Kamera-Dateilänge (gesamt),
+                                # 6: eigener Name je Clip (titel)
 
 
 @dataclass
@@ -47,9 +48,12 @@ class Teil:
     quelle: str = ""                 # Originaldatei, falls umverpackt (erkennt doppelten Import)
     beginn: int = 0                  # erstes Bild in der Datei (Teil-Clip, gekürzt oder geteilt)
     gesamt: int = 0                  # Bilder der ganzen Datei (Grenze beim Verlängern; 0 = noch nicht ermittelt)
+    titel: str = ""                  # eigener Name (im Korb vergeben); leer = Dateiname
 
     @property
     def name(self):
+        if self.titel:
+            return self.titel
         n = Path(self.quelle or self.datei).name
         return n if not self.beginn and not self.sync.get("abschnitt") else f"{n} [{self.sync.get('abschnitt', '')}]"
 
@@ -83,6 +87,7 @@ class MasterTeil:
     messung: dict = field(default_factory=dict)   # wie die Lage bestimmt wurde
     beginn: float = 0.0              # erste benutzte Stelle in der Datei (s) – gekürzt oder geteilt
     datei_dauer: float = 0.0         # Länge der ganzen Datei (s); 0 = wie ``dauer`` (ältere Projekte)
+    titel: str = ""                  # eigener Name (im Korb vergeben); leer = Dateiname
 
     @property
     def getrimmt(self):

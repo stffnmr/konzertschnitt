@@ -18,6 +18,7 @@ die Schnittentscheidungen der Sitzung vor.
 """
 
 import copy
+from dataclasses import replace
 import sys
 from pathlib import Path
 
@@ -424,8 +425,7 @@ class Hauptfenster(QMainWindow):
                   self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
-        for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_vorschlag_ok, self.a_vorschlag_weiter,
-                  self.a_vorschlag_weg, self.a_schrittweise, self.a_alles_auto, None, self.a_ausrichten,
+        for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_schrittweise, self.a_alles_auto, None, self.a_ausrichten,
                   self.a_zurueck_korb,
                   self.a_clip_einmessen, self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
             m.addSeparator() if x is None else m.addAction(x)
@@ -805,8 +805,26 @@ class Hauptfenster(QMainWindow):
                     return t, i
         return None, None
 
+    def clip_umbenennen(self, t, text):
+        """Eigener Name für einen Clip; leer bzw. der Dateiname = wieder ohne eigenen Namen."""
+        if not self.p:
+            return
+        text = text.strip()
+        datei = replace(t, titel="").name if hasattr(t, "name") else Path(t.datei).name
+        neu = "" if text in ("", datei) else text
+        if neu == t.titel:
+            self.korb.aktualisieren()                 # nichts geändert (oder ungültig) – alte Anzeige
+            return
+        alt = self._teil_name(t)
+        self._merken(f"{alt} umbenannt")
+        t.titel = neu
+        self.protokoll(f"Umbenannt: {alt} → {self._teil_name(t)}")
+        self.korb.aktualisieren()
+        self._geister()
+        self._geaendert()
+
     def _teil_name(self, t):
-        return t.name if hasattr(t, "name") else f"Pultton {Path(t.datei).name}"
+        return t.name if hasattr(t, "name") else f"Pultton {t.titel or Path(t.datei).name}"
 
     def passend_einfuegen(self, alle=False, automatisch=False):
         if not self.p:
@@ -966,16 +984,13 @@ class Hauptfenster(QMainWindow):
         self.a_schrittweise.setEnabled(bool(kam_offen) and not self._runde)
         if offen_sel or (offen and not sel):
             zeilen.append([self.a_passend, self.a_schrittweise] if len(kam_offen) > 1 else [self.a_passend])
-        if self.vorschlaege:
-            zeilen.append([self.a_vorschlag_ok, self.a_vorschlag_weiter, self.a_vorschlag_weg]
-                          if self.a_vorschlag_weiter.isEnabled() else [self.a_vorschlag_ok, self.a_vorschlag_weg])
         if kams:
             zeilen.append([self.a_analysieren])
         # Hinweis: der nächste sinnvolle Schritt
         if self.vorschlaege:
             hinweis = (f"{len(self.vorschlaege)} Vorschlag/Vorschläge liegen vorläufig in der Spur (grün "
-                       "gestrichelt) – ansehen und abspielen wie jeden Clip. Rechtsklick auf den Clip oder hier: "
-                       "✓ bestätigen, N nächster Treffer, ✗ zurück in den Korb. Rot gestrichelt = überlappt.")
+                       "gestrichelt) – ansehen und abspielen wie jeden Clip. Entscheiden am Clip selbst: "
+                       "✓ bestätigen, → nächster Treffer, ✗ zurück in den Korb. Rot gestrichelt = überlappt.")
         elif offen_sel:
             hinweis = f"{len(offen_sel)} gewählte Clip(s) im Korb: per Ton passend einfügen oder beim Ausrichten (A) " \
                       "in die Spur ziehen. Rechtsklick: mehr."
@@ -1008,16 +1023,12 @@ class Hauptfenster(QMainWindow):
             return aus
         aus = []
         kamera = not isinstance(t, MasterTeil)
+        umbenennen = ("Umbenennen\tF2", lambda: self.korb.umbenennen(t))
         if id(t) in self.vorschlaege:
-            aus += [("Vorschlag zeigen", lambda: self._teil_zeigen(t)),
-                    ("✓ Vorschlag übernehmen", self.vorschlag_uebernehmen)]
-            if len(self.vorschlaege[id(t)][1]) > 1:
-                aus.append(("Nächster Treffer", self.vorschlag_weiter))
-            _, liste, i = self.vorschlaege[id(t)]
-            if t.versatz is None and liste and not p.platz_frei(t, round(liste[i].lage(p) * float(p.fps))):
-                aus.append(("Platz schaffen: Pause verlängern …", lambda: self.platz_schaffen(t)))
-            aus.append(("✗ Vorschlag verwerfen", self.vorschlag_verwerfen))
-        elif t.versatz is None:
+            aus += [("Vorschlag zeigen", lambda: self._teil_zeigen(t)), umbenennen,
+                    None, "Bestätigen ✓, nächster Treffer →, verwerfen ✗: am Clip in der Zeitleiste"]
+            return aus
+        if t.versatz is None:
             if kamera:
                 aus.append(("Ansehen … (Vorschau, ↑/↓ blättert)", lambda: self.clip_vorschau(t)))
             aus.append(("Passend einfügen (per Ton)", self.passend_einfuegen))
@@ -1039,7 +1050,7 @@ class Hauptfenster(QMainWindow):
                         ("Aus dem Projekt entfernen", lambda: self.clip_entfernen(t))]
             else:
                 aus += [None, "Neu einmessen, teilen, in den Korb, entfernen: im Modus Material ausrichten (A)"]
-        return aus
+        return aus + [None, umbenennen]
 
     def _geister(self):
         p = self.p
@@ -1062,6 +1073,7 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.vorschlag_lage = {id(t): round(liste[i].lage(p) * float(p.fps))
                                           for t, liste, i in self.vorschlaege.values() if liste} if p else {}
         self.zeitleiste.vorlaeufig = {id(t) for t, _, _ in self.vorschlaege.values() if self._ist_vorlaeufig(t)}
+        self.zeitleiste.vorschlag_mehr = {id(t) for t, liste, _ in self.vorschlaege.values() if len(liste) > 1}
         self.zeitleiste.update()
         self._aktionen_zustand()
 

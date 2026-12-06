@@ -1242,3 +1242,101 @@ def test_korb_laenge_und_sortieren(fenster):
     b.sortByColumn(1, Qt.DescendingOrder)                   # lange Stücke zuerst
     assert [hand.child(j).text(1) for j in range(hand.childCount())] == ["1:06", "1:05"]
     assert [b.topLevelItem(i).text(0) for i in range(b.topLevelItemCount())][:2] == ["Pultton", "Hand"]
+
+
+def test_vorschlag_knoepfe_am_clip(sichtbar):
+    """✓ → ✗ sitzen rechts am vorläufig abgelegten Clip; der Korb bietet sie nicht mehr an."""
+    from konzertschnitt import sync
+    f = sichtbar
+    z = f.zeitleiste
+    p = f.p
+    h2 = p.kamera("Hand").teile[1]
+    v = h2.versatz
+
+    def vorschlagen(n):
+        p.platzieren(h2, None)
+        liste = [sync.SyncErgebnis(versatz=v, ton_versatz=v, guete=5.0, streuung_ms=0.1, drift_ppm=0.0, fenster=4,
+                                   bezug=p.verschoben) for _ in range(n)]
+        f.vorschlaege[id(h2)] = (h2, liste, 0)
+        assert f._vorlaeufig_ablegen(h2, liste, 0)
+        f._material_geaendert()
+        z.alles_zeigen()
+
+    def knopf(akt):
+        return next(k for k in z.vorschlag_knoepfe() if k[1] is h2 and k[2] == akt)
+
+    def klick(akt):
+        r = knopf(akt)[0]
+        _maus(z, "druck", r.center().x(), r.center().y())
+        _maus(z, "los", r.center().x(), r.center().y())
+
+    vorschlagen(1)
+    assert not knopf("weiter")[3] and knopf("ok")[3]               # nur ein Treffer → Pfeil grau
+    r = knopf("weg")[0]
+    assert r.right() <= z.width()
+    texte = [e[0] for e in f.korb_menue(h2, []) if isinstance(e, tuple)]
+    assert not any("übernehmen" in t or "verwerfen" in t or "Nächster" in t for t in texte)
+    assert all(f.a_vorschlag_ok not in zeile for zeile in f.korb._knopf_zeilen)
+    klick("weiter")                                                # grau: nichts passiert
+    assert id(h2) in f.vorschlaege
+    klick("ok")
+    assert id(h2) not in f.vorschlaege and h2.versatz == v and not h2.sync.get("vorlaeufig")
+
+    vorschlagen(2)
+    assert knopf("weiter")[3]
+    klick("weiter")
+    assert f.vorschlaege[id(h2)][2] == 1
+    klick("weg")
+    assert id(h2) not in f.vorschlaege and h2.versatz is None
+
+
+def test_vorschlag_knoepfe_am_rechten_rand(sichtbar):
+    """Reicht der Vorschlag über den sichtbaren Bereich hinaus, sitzen die Knöpfe am rechten Rand."""
+    from konzertschnitt import sync
+    f = sichtbar
+    z = f.zeitleiste
+    p = f.p
+    h2 = p.kamera("Hand").teile[1]
+    v = h2.versatz
+    p.platzieren(h2, None)
+    liste = [sync.SyncErgebnis(versatz=v, ton_versatz=v, guete=5.0, streuung_ms=0.1, drift_ppm=0.0, fenster=4,
+                               bezug=p.verschoben)]
+    f.vorschlaege[id(h2)] = (h2, liste, 0)
+    f._vorlaeufig_ablegen(h2, liste, 0)
+    f._material_geaendert()
+    z.zentrieren(round(v * float(p.fps)) + 5, ppf=4)                # stark gezoomt, Clipende weit rechts draußen
+    r = next(k[0] for k in z.vorschlag_knoepfe() if k[1] is h2 and k[2] == "weg")
+    assert z.width() - 12 <= r.right() <= z.width()
+
+
+def test_korb_umbenennen(fenster):
+    from PySide6.QtCore import Qt
+    from konzertschnitt.projekt import Projekt
+    f = fenster
+    h1 = f.p.kamera("Hand").teile[0]
+    datei = h1.name
+    f.clip_umbenennen(h1, "  Lied 3 ")
+    assert h1.titel == "Lied 3" and h1.name == "Lied 3" and f._teil_name(h1) == "Lied 3"
+    item = next(f.korb.baum.topLevelItem(i).child(j) for i in range(f.korb.baum.topLevelItemCount())
+                for j in range(f.korb.baum.topLevelItem(i).childCount())
+                if f.korb.baum.topLevelItem(i).child(j).data(0, Qt.UserRole) is h1)
+    assert item.text(0) == "Lied 3"
+    f.p.speichern()
+    assert Projekt.laden(f.p.pfad).kamera("Hand").teile[0].name == "Lied 3"
+    f.rueckgaengig()
+    h1 = f.p.kamera("Hand").teile[0]
+    assert h1.name == datei
+    # direkt im Baum bearbeitet (F2) – Ergebnis kommt nach dem Signal an
+    item = next(f.korb.baum.topLevelItem(i).child(j) for i in range(f.korb.baum.topLevelItemCount())
+                for j in range(f.korb.baum.topLevelItem(i).childCount())
+                if f.korb.baum.topLevelItem(i).child(j).data(0, Qt.UserRole) is h1)
+    assert item.flags() & Qt.ItemIsEditable
+    item.setText(0, "Zugabe")
+    QtWidgets.QApplication.processEvents()
+    assert h1.titel == "Zugabe"
+    f.clip_umbenennen(h1, "")                                      # leer = wieder Dateiname
+    assert h1.titel == "" and h1.name == datei
+    mt = f.p.master.teile[0]
+    f.clip_umbenennen(mt, "Pult 1. Hälfte")
+    assert f._teil_name(mt) == "Pultton Pult 1. Hälfte"
+    assert "Umbenennen\tF2" in [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
