@@ -1147,8 +1147,25 @@ def test_clip_neu_einmessen(fenster):
     _warten(f)
     assert st.versatz == pytest.approx(soll, abs=0.002)
     assert "Neu eingemessen: Stativ" in f.korb.protokoll.toPlainText()
-    f.rueckgaengig()
+    # … aber nur als Vorschlag: liegt vorläufig, → = bisherige Lage, ✓ bestätigt
+    assert st.sync.get("vorlaeufig") and id(st) in f.vorschlaege and id(st) in f.zeitleiste.vorlaeufig
+    knoepfe = {k[2]: k[3] for k in f.zeitleiste.vorschlag_knoepfe() if k[1] is st}
+    assert knoepfe == {"ok": True, "weiter": True, "weg": True}
+    f.korb.auswaehlen([st])
+    f.vorschlag_weiter()
+    assert st.versatz == pytest.approx(soll + 0.3) and st.sync.get("vorlaeufig")
+    assert "bisherige Lage" in f.korb._zustand(f.p, st, 25.0)[1]
+    f.vorschlag_weiter()                                  # wieder die gemessene Lage
+    f.korb.auswaehlen([st])
+    f.vorschlag_uebernehmen()
+    assert st.versatz == pytest.approx(soll, abs=0.002) and not st.sync.get("vorlaeufig")
+    assert id(st) not in f.vorschlaege and st.sync["methode"] == "auto"
+    f.rueckgaengig()                                      # ✓ rückgängig
+    f.rueckgaengig()                                      # → rückgängig
+    f.rueckgaengig()                                      # → rückgängig
+    f.rueckgaengig()                                      # Neu einmessen rückgängig
     assert f.p.kamera("Stativ").teile[0].versatz == pytest.approx(soll + 0.3)
+    assert not f.p.kamera("Stativ").teile[0].sync.get("vorlaeufig")
 
 
 def test_platz_schaffen_fuer_ueberlappenden_vorschlag(fenster, monkeypatch):

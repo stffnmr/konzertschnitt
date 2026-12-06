@@ -1277,6 +1277,7 @@ class Hauptfenster(QMainWindow):
     def _sync_info(t, e, vorlaeufig=False):
         info = ({"methode": "zeitstempel" if getattr(e, "zeitstempel", False) else "kamera",
                  "streuung_ms": round(e.streuung_ms, 3)} if isinstance(t, MasterTeil)
+                else dict(e.alt_sync) if getattr(e, "alt_sync", None) is not None   # bisherige Lage (neu einmessen)
                 else {**e.als_dict(), "methode": "auto"})
         if vorlaeufig:
             info["vorlaeufig"] = True
@@ -1798,8 +1799,10 @@ class Hauptfenster(QMainWindow):
 
     def clip_neu_einmessen(self, t=None):
         """Kamera-Clips (gewählt bzw. markiert) per Ton nahe ihrer jetzigen Lage
-        neu einmessen. Nur beim Ausrichten; jeder Clip mit Verschiebung im
-        Protokoll, Strg+Z macht alles in einem Schritt rückgängig."""
+        neu einmessen. Nur beim Ausrichten. Das Ergebnis ist ein Vorschlag: Der
+        Clip liegt vorläufig an der gemessenen Stelle, bis er bestätigt wird
+        (✓); → zeigt die bisherige Lage, ✗ legt ihn in den Korb. Strg+Z macht
+        alles in einem Schritt rückgängig."""
         if t is not None:
             ziele = [t]
         else:
@@ -1827,7 +1830,10 @@ class Hauptfenster(QMainWindow):
             aus = []
             for n, (orig, k) in enumerate(paare):
                 arb.meldung.emit(f"Neu einmessen: {self._teil_name(k)} …")
-                aus.append((orig, k.versatz, sync.neu_einmessen(master, lager.ton(k), k.versatz, fps, spanne=3.0)))
+                e = sync.neu_einmessen(master, lager.ton(k), k.versatz, fps, spanne=3.0)
+                if e is not None:
+                    e.bezug = kopie.verschoben            # Lage gilt für diesen Stand des Projekts
+                aus.append((orig, k.versatz, e))
                 arb.fortschritt.emit((n + 1) / len(paare))
             return aus
 
@@ -1844,23 +1850,32 @@ class Hauptfenster(QMainWindow):
                 if e is None:
                     self.protokoll(f"Neu einmessen: {name} – kein verlässlicher Treffer in ±3 s, bleibt liegen")
                     continue
-                d = round(e.versatz * fps) - round(t.versatz * fps)
-                if not d:
-                    self.protokoll(f"Neu einmessen: {name} liegt schon richtig ({(e.versatz - t.versatz) * 1000:+.0f} ms)")
-                    continue
-                if not p.platz_frei(t, round(e.versatz * fps)):
-                    self.protokoll(f"Neu einmessen: {name} – richtige Lage überlappt einen Nachbarn, bleibt liegen")
+                neu = e.lage(p)
+                d = round(neu * fps) - round(t.versatz * fps)
+                if d and not p.platz_frei(t, round(neu * fps)):
+                    self.protokoll(f"Neu einmessen: {name} – gemessene Lage überlappt einen Nachbarn, bleibt liegen")
                     continue
                 if not gemerkt:
                     self._merken("Neu eingemessen")
                     gemerkt = True
-                vorl = self._ist_vorlaeufig(t)
                 alt = t.versatz
-                t.versatz = float(e.versatz)
-                t.sync = {**e.als_dict(), "methode": "auto", **({"vorlaeufig": True} if vorl else {})}
-                self.protokoll(f"Neu eingemessen: {name} um {(e.versatz - alt) * 1000:+.0f} ms ({d:+d} Bilder), "
-                               f"Lage ±{e.unsicher_ms:.0f} ms, {e.fenster} Fenster"
-                               + (f", {e.ausreisser} Ausreißer verworfen" if e.ausreisser else ""))
+                liste = [e]
+                if d:                                 # → zeigt die bisherige Lage
+                    bisher = copy.copy(e)
+                    bisher.versatz, bisher.ton_versatz = alt, e.ton_versatz + alt - neu
+                    bisher.bezug = p.verschoben
+                    bisher.bisher = True
+                    bisher.alt_sync = {k: v for k, v in t.sync.items() if k != "vorlaeufig"}
+                    liste.append(bisher)
+                self.vorschlaege[id(t)] = (t, liste, 0)
+                self._vorlaeufig_ablegen(t, liste, 0)
+                self.protokoll(f"Neu eingemessen: {name} " +
+                               (f"um {(neu - alt) * 1000:+.0f} ms ({d:+d} Bilder)" if d else
+                                f"liegt schon richtig ({(neu - alt) * 1000:+.0f} ms)") +
+                               f", Lage ±{e.unsicher_ms:.0f} ms, {e.fenster} Fenster"
+                               + (f", {e.ausreisser} Ausreißer verworfen" if e.ausreisser else "")
+                               + " – Vorschlag: ✓ bestätigen" + (", → bisherige Lage" if d else "")
+                               + ", ✗ in den Korb")
             self._material_geaendert()
         self._hintergrund("Neu einmessen", aufgabe, danach, vorbereiten=vorbereiten)
 
