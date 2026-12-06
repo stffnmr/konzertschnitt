@@ -1,9 +1,11 @@
-"""Hauptfenster: oben zwei Monitore, darunter Bedienleiste, Zeitleiste und Bildlauf.
+"""Hauptfenster: oben ein Monitor, darunter Bedienleiste, Zeitleiste und Bildlauf.
 
-* Programmmonitor (rechts): Inhalt der Wiedergabespur – das fertige Video.
-* Quellmonitor (links): Mosaik aller Kameras (Klick auf eine Kachel = Kamera
-  ab hier) oder die gewählte Spur; beim Schnitte-Bearbeiten das letzte Bild
-  vor dem Schnitt („Aus“), das Programm zeigt das erste danach („Ein“).
+* Monitor: zeigt die angeklickte Spur – die Wiedergabespur (= fertiges
+  Video) oder eine Kamera – oder (Tab) das Mosaik aller Kameras, die
+  laufende umrahmt (Klick auf eine Kachel = Kamera ab hier). Doppelklick ins
+  Bild = Video im Vollbild, die Tastenkürzel gehen weiter.
+* Nur beim Schnitte-Bearbeiten teilt er sich: links das letzte Bild vor dem
+  Schnitt („Aus“), rechts das erste danach („Ein“).
 * Schnittvorschau (V): Zeitleiste und Wiedergabe in der Zeit des fertigen
   Videos, Auslassungen zusammengeschoben.
 * Schnittmodus solange Strg gedrückt ist; mit Alt dazu eine eigene
@@ -54,8 +56,9 @@ class Hauptfenster(QMainWindow):
         self.p: Projekt | None = None
         self.rueck, self.vor = [], []
         self.vorschau = False          # Schnittvorschau: Zeitleiste/Wiedergabe in der Zeit des fertigen Videos
-        self.mosaik = True             # Quellmonitor: Mosaik (alle Kameras) oder gewählte Spur
-        self.quelle_an = True          # Quellmonitor überhaupt zeigen (spart Rechenzeit)
+        self.mosaik = False            # Monitor: Mosaik (alle Kameras) oder gewählte Spur
+        self.quelle_an = False         # zweiter Player (Aus) – nur beim Schnitte-Bearbeiten
+        self._video_voll = None        # Video-Vollbild: was vorher sichtbar war
         self.trimmen = False           # Schnitte bearbeiten
         self.schneidemodus = False     # Strg gedrückt
         self.schnittmarke = None       # Strg+Alt: Master-Frame der Schnittmarke
@@ -77,7 +80,9 @@ class Hauptfenster(QMainWindow):
         self.programm = Player()
         for pl in (self.quelle, self.programm):
             pl.setFocusPolicy(Qt.NoFocus)
-        self.quelle.kachelGeklickt.connect(self._kachel)
+        for pl in (self.quelle, self.programm):
+            pl.kachelGeklickt.connect(self._kachel)
+            pl.doppelklick.connect(self.video_vollbild)
         self.zeitleiste = Zeitleiste()
         self.bildlauf = Bildlauf(self.zeitleiste)
         self._aktionen()
@@ -121,6 +126,8 @@ class Hauptfenster(QMainWindow):
         self.monitore = QSplitter(Qt.Horizontal)
         self.monitore.addWidget(self.quelle)
         self.monitore.addWidget(self.programm)
+        self.quelle.hide()
+        self.unten = unten
         teiler = QSplitter(Qt.Vertical)
         teiler.addWidget(self.monitore)
         teiler.addWidget(unten)
@@ -347,22 +354,23 @@ class Hauptfenster(QMainWindow):
         a("Abspielen / schneller (L)", self.jkl_l, "L")
 
         gruppe = QActionGroup(self)
-        self.a_mosaik = a("Quelle: &Mosaik (alle Kameras)", lambda: self.quelle_setzen(True), "F2")
-        self.a_spur = a("Quelle: &gewählte Spur", lambda: self.quelle_setzen(False), "F3")
-        for x in (self.a_mosaik, self.a_spur):
+        self.a_spur = a("Monitor: gewählte &Spur", lambda: self.quelle_setzen(False),
+                        tip="Der Monitor zeigt die angeklickte Spur – auch die Wiedergabespur (= fertiger Schnitt)")
+        self.a_mosaik = a("Monitor: &Mosaik (alle Kameras)", lambda: self.quelle_setzen(True),
+                          tip="Alle Kameras im Raster, die laufende umrahmt – Klick auf eine Kachel = Kamera ab hier")
+        for x in (self.a_spur, self.a_mosaik):
             x.setCheckable(True)
             gruppe.addAction(x)
-        self.a_mosaik.setChecked(True)
-        self.a_tab = a("Quelle: Mosaik ↔ Spur", lambda: self.quelle_setzen(not self.mosaik), "Tab")
+        self.a_spur.setChecked(True)
+        self.a_tab = a("Monitor: Spur ↔ Mosaik", lambda: self.quelle_setzen(not self.mosaik), "Tab")
         self.a_vorschau_modus = a("&Schnittvorschau (Zeit des fertigen Videos)",
                                   lambda an: self.vorschau_setzen(an), "V")
         self.a_vorschau_modus.setCheckable(True)
         self.a_vollbild = a("&Vollbild", lambda an: self.vollbild_setzen(an), "F11",
                             "Ganzer Bildschirm ohne Fensterleiste – Fenster-Knöpfe sitzen dann rechts in der Menüleiste")
         self.a_vollbild.setCheckable(True)
-        self.a_quelle_an = a("&Quellmonitor zeigen", lambda an: self.quellmonitor_zeigen(an))
-        self.a_quelle_an.setCheckable(True)
-        self.a_quelle_an.setChecked(True)
+        self.a_video_voll = a("&Video im Vollbild", lambda: self.video_vollbild(), "Shift+F11",
+                              "Nur das Video, bildschirmfüllend – Tastenkürzel gehen weiter; Doppelklick oder Esc zurück")
         self.a_zoom_rein = a("Hineinzoomen", lambda: self.zeitleiste.zoomen(1.5), ["+", "="])
         self.a_zoom_raus = a("Herauszoomen", lambda: self.zeitleiste.zoomen(1 / 1.5), "-")
         self.a_zoom_alles = a("Ganzes Konzert zeigen", self.zeitleiste.alles_zeigen, "Shift+Z")
@@ -438,7 +446,7 @@ class Hauptfenster(QMainWindow):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Ansicht")
         self._menue_ansicht = m
-        for x in (self.a_mosaik, self.a_spur, self.a_tab, self.a_quelle_an, None, self.a_vorschau_modus, None,
+        for x in (self.a_spur, self.a_mosaik, self.a_tab, None, self.a_video_voll, self.a_vorschau_modus, None,
                   self.a_zoom_rein, self.a_zoom_raus, self.a_zoom_alles, None, self.a_vollbild):
             m.addSeparator() if x is None else m.addAction(x)
         mb.addMenu("&Hilfe").addAction(self.a_hilfe)
@@ -2270,14 +2278,39 @@ class Hauptfenster(QMainWindow):
         if self.p:
             self._ansicht(self.zeitleiste.position, erzwingen=True)
 
-    def quellmonitor_zeigen(self, an):
+    def _aus_monitor(self, an):
+        """Zweiter Player (Aus) nur beim Schnitte-Bearbeiten: links das letzte
+        Bild vor dem Schnitt, rechts das erste danach."""
+        an = bool(an)
+        if an == self.quelle_an:
+            return
         self.quelle_an = an
-        self.a_quelle_an.setChecked(an)
         self.quelle.setVisible(an)
         if not an:
             self.quelle.pause()
         elif self.p:
             self._proxy_laden()
+
+    def video_vollbild(self, an=None):
+        """Nur das Video bildschirmfüllend. Alle Tastenkürzel hängen am
+        Fenster und gehen weiter; Doppelklick, Umschalt+F11 oder Esc zurück."""
+        an = (self._video_voll is None) if an is None else bool(an)
+        if an == (self._video_voll is not None):
+            return
+        teile = (self.menuBar(), self.statusBar(), self.leiste, self.unten, self.dock)
+        if an:
+            self._video_voll = (self.isFullScreen(), [w.isVisible() for w in teile])
+            for w in teile:
+                w.hide()
+            self.showFullScreen()
+            self.statusBar().showMessage("Video im Vollbild – Doppelklick oder Esc zurück", 3000)
+        else:
+            war_voll, sichtbar = self._video_voll
+            self._video_voll = None
+            for w, s in zip(teile, sichtbar):
+                w.setVisible(s)
+            if not war_voll:
+                self.vollbild_setzen(False)
 
     def vorschau_setzen(self, an):
         an = bool(an)
@@ -2339,30 +2372,34 @@ class Hauptfenster(QMainWindow):
                 pl._letzte = None
         s = self._aktiver()
 
-        # Programm = Wiedergabespur
-        if self.vorschau:
-            dunkel = 1.0 if (kam is None or ohne or versteckt) else 1.0 - p.helligkeit_bei(frame)
-            self.programm.ansicht(idx, True, "", sauber=True, dunkel=dunkel)
-        else:
-            hinweis = "ausgelassen" if ausgelassen else f"{kam}: kein Material" if ohne else ""
-            dunkel = 1.0 if (ohne or versteckt) else 0.5 if ausgelassen else 0.0
-            titel = ("Ein · " if s is not None else "Programm · ") + (kam or "leer")
-            self.programm.ansicht(idx, True, hinweis, dunkel=dunkel, titel=titel)
-
-        # Quelle: auslaufender Clip am Schnitt, Mosaik oder gewählte Spur
-        if not self.quelle_an:
-            pass
-        elif s is not None:
-            links = p.schnitt[s - 1].kamera
-            self.quelle.ansicht(namen.index(links) if links in namen else -1, True, "",
-                                titel=f"Aus · {links or 'leer'}")
+        # Monitor: Wiedergabespur (Schnitt), gewählte Kamera oder Mosaik;
+        # beim Schnitte-Bearbeiten Ein (hier) und Aus (zweiter Player)
+        z = self.zeitleiste
+        if s is not None or (not self.mosaik and z.wiedergabe_gewaehlt) or not p.kameras:
+            if self.vorschau and s is None:
+                dunkel = 1.0 if (kam is None or ohne or versteckt) else 1.0 - p.helligkeit_bei(frame)
+                self.programm.ansicht(idx, True, "", sauber=True, dunkel=dunkel)
+            else:
+                hinweis = "ausgelassen" if ausgelassen else f"{kam}: kein Material" if ohne else ""
+                dunkel = 1.0 if (ohne or versteckt) else 0.5 if ausgelassen else 0.0
+                titel = ("Ein · " if s is not None else "Wiedergabe · ") + (kam or "leer")
+                self.programm.ansicht(idx, True, hinweis, dunkel=dunkel, titel=titel)
         elif self.mosaik:
-            self.quelle.ansicht(idx, False, "ausgelassen" if ausgelassen else "")
+            self.programm.ansicht(idx, False, "ausgelassen" if ausgelassen else "")
         else:
-            k = p.kameras[self.zeitleiste.gewaehlt]
-            ohne_q = p.teil_bei(k.name, frame) is None
-            self.quelle.ansicht(self.zeitleiste.gewaehlt, True, "kein Material" if ohne_q else "",
-                                dunkel=1.0 if ohne_q else 0.0, titel=f"Quelle · {self.zeitleiste.gewaehlt + 1}  {k.name}")
+            i = min(z.gewaehlt, len(p.kameras) - 1)
+            k = p.kameras[i]
+            ohne_k = p.teil_bei(k.name, frame) is None
+            self.programm.ansicht(i, True, "kein Material" if ohne_k else "",
+                                  dunkel=1.0 if ohne_k else 0.0, titel=f"Spur · {i + 1}  {k.name}")
+
+        if self.quelle_an:
+            if s is not None:
+                links = p.schnitt[s - 1].kamera
+                self.quelle.ansicht(namen.index(links) if links in namen else -1, True, "",
+                                    titel=f"Aus · {links or 'leer'}")
+            else:
+                self.quelle.ansicht(idx, False, "Schnitt wählen: Aus | Ein")
 
         fps = self._fps()
         zeige = self.schnittmarke if self.schnittmarke is not None else frame
@@ -2514,7 +2551,9 @@ class Hauptfenster(QMainWindow):
     def esc(self):
         """Esc geht stufenweise zurück: Ziehen abbrechen → Auswahl/Wahl aufheben → Modus beenden."""
         z = self.zeitleiste
-        if z.abbrechen():
+        if self._video_voll is not None:
+            self.video_vollbild(False)
+        elif z.abbrechen():
             self.statusBar().showMessage("Abgebrochen", 2000)
         elif self._runde:
             self._schritt_ende("mit Esc beendet")
@@ -2543,6 +2582,7 @@ class Hauptfenster(QMainWindow):
         self._anhalten()
         z = self.zeitleiste
         self.trimmen = z.trimmen = an
+        self._aus_monitor(an)
         if an:
             self._zoom_vorher = z.ppf
             s = self._naechster_schnitt(z.position)
@@ -2704,20 +2744,28 @@ class Hauptfenster(QMainWindow):
         self._geaendert()
 
     def _gewaehlte_hoch(self):
-        if self.p:
+        if self.p and not self.zeitleiste.wiedergabe_gewaehlt:
             self._kamera_fuer_abschnitt(self.zeitleiste.position, self.p.kameras[self.zeitleiste.gewaehlt].name)
 
     def _spur_waehlen(self, i, kopf=False):
-        self.zeitleiste.gewaehlt = i
-        self.zeitleiste.update()
-        if kopf and self.mosaik:
+        """Spur anklicken = der Monitor zeigt sie (−1 = Wiedergabespur); aus
+        dem Mosaik wird dabei auf Spur umgeschaltet."""
+        z = self.zeitleiste
+        z.wiedergabe_gewaehlt = i < 0
+        if i >= 0:
+            z.gewaehlt = i
+        z.update()
+        if self.mosaik:
             self.quelle_setzen(False)
         elif self.p:
-            self._ansicht(self.zeitleiste.position)
+            self._ansicht(z.position, erzwingen=True)
 
     def _spur_wechseln(self, d):
+        """Umschalt+↑/↓: Wiedergabe, Kamera 1, 2, … reihum."""
         if self.p:
-            self._spur_waehlen((self.zeitleiste.gewaehlt + d) % len(self.p.kameras))
+            z = self.zeitleiste
+            jetzt = -1 if z.wiedergabe_gewaehlt else z.gewaehlt
+            self._spur_waehlen((jetzt + 1 + d) % (len(self.p.kameras) + 1) - 1)
 
     def schnitt_entfernen(self):
         if not self.p:
@@ -2967,14 +3015,16 @@ Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutsch
 <tr><td>Strg+Alt halten</td><td>eigene Schnittmarke folgt der Maus, Mausrad = 1 Bild, Klick schneidet dort</td></tr>
 <tr><td>Clip in die Wiedergabespur ziehen / doppelklicken</td><td>kommt hoch, der alte geht nach Hause</td></tr>
 <tr><td>Clip aus der Wiedergabespur ziehen / doppelklicken</td><td>nach Hause (schwarz)</td></tr>
-<tr><td>Klick auf Spurkopf oder Clip</td><td>Spur wählen (Quellmonitor)</td></tr>
+<tr><td>Klick auf eine Spur (auch die Wiedergabespur)</td><td>der Monitor zeigt sie (schaltet vom Mosaik auf Spur); Tab = Spur ↔ Mosaik</td></tr>
+<tr><td>Doppelklick ins Video</td><td>Video im Vollbild (Tastenkürzel gehen weiter); Doppelklick oder Esc zurück</td></tr>
 <tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
 <tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>
 <tr><td>Material ausrichten (A)</td><td>Clips ziehen, Ränder ziehen, aus dem Korb ablegen; Rechtsklick: neu einmessen, teilen …</td></tr>
 <tr><td>Rechtsklick</td><td>Kontextmenü (Auslassung, Schwarzblende, Lied-Marker umbenennen/verschieben/löschen)</td></tr>
 <tr><td>Doppelklick auf Lied-Marker</td><td>umbenennen</td></tr>
 <tr><td>Mausrad / Strg+Mausrad / mittlere Taste ziehen</td><td>verschieben / Zoom / verschieben</td></tr>
-<tr><td>Korb: Doppelklick oder Enter</td><td>zum Clip bzw. Vorschlag springen; Entf verwirft gewählte Vorschläge</td></tr>
+<tr><td>Korb: Doppelklick oder Enter</td><td>zum Clip bzw. Vorschlag springen; F2 umbenennen</td></tr>
+<tr><td>Vorschlag in der Spur: ✓ → ✗</td><td>bestätigen, nächster Treffer, zurück in den Korb</td></tr>
 </table>
 <p><b>Esc</b> geht stufenweise zurück: Ziehen abbrechen → Auswahl/Wahl aufheben → Modus beenden.
 Das farbige Band über der Zeitleiste zeigt den aktiven Modus.</p>"""

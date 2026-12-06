@@ -1,5 +1,5 @@
 """Bedienleiste direkt über der Zeitleiste: Transport, Zeitanzeige,
-Schnittwerkzeuge, Quellmonitor (Mosaik/Spur), Schnittvorschau,
+Schnittwerkzeuge, Monitor (Spur/Mosaik), Schnittvorschau,
 Schnitte bearbeiten und Zoom.
 
 Die Knöpfe benutzen dieselben QActions wie Menü und Tastenkürzel.
@@ -80,8 +80,8 @@ class Bedienleiste(QWidget):
         h.addWidget(_trenner())
 
         # Ansicht
-        h.addWidget(QLabel("Quelle:"))
-        for akt, text in ((f.a_mosaik, "Mosaik"), (f.a_spur, "Spur")):
+        h.addWidget(QLabel("Monitor:"))
+        for akt, text in ((f.a_spur, "Spur"), (f.a_mosaik, "Mosaik")):
             h.addWidget(_knopf(akt, text, breit=True))
         h.addWidget(_trenner())
         h.addWidget(_knopf(f.a_vorschau_modus, "Schnittvorschau", breit=True))

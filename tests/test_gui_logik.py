@@ -40,6 +40,9 @@ class FakePlayer:
     def schliessen(self):
         pass
 
+    def setVisible(self, an):
+        self.sichtbar = an
+
 
 @pytest.fixture(autouse=True)
 def keine_dialoge(monkeypatch):
@@ -95,8 +98,9 @@ def test_vorschau_zeitbasis(fenster):
     f = fenster
     f.springen(2000)
     f.vorschau_setzen(True)
-    assert f._edl == f.p.behaltene_bereiche() and f.programm.quelle == f.quelle.quelle == "vorschau.edl"
-    assert f.programm.pos == f.quelle.pos == 1700     # 2000 − 300 ausgelassen
+    assert f._edl == f.p.behaltene_bereiche() and f.programm.quelle == "vorschau.edl"
+    assert f.programm.pos == 1700                     # 2000 − 300 ausgelassen
+    assert not hasattr(f.quelle, "quelle")            # zweiter Player nur beim Schnitte-Bearbeiten
     f.springen(1600)                                  # ausgelassen → an die Fuge
     assert f.zeitleiste.position == 1800 and f.programm.pos == 1500
     f._schritt(-1)                                    # über die Fuge zurück
@@ -1043,8 +1047,8 @@ def test_wiedergabespur_luecke_nach_entfernen(sichtbar):
     bild = z.grab().toImage()
     y = zl.WIEDER_Y + zl.WIEDER // 2
     farben = {QColor(bild.pixel(x, y)).name() for x in range(int(z._x(50)), int(z._x(950)))}
-    assert farben == {"#050505"}
-    assert any(QColor(bild.pixel(x, y)).name() != "#050505" for x in range(int(z._x(1100)), int(z._x(1400))))
+    assert farben == {"#10141c"}                         # leer – Wiedergabespur ist gewählt (heller Grund)
+    assert any(QColor(bild.pixel(x, y)).name() != "#10141c" for x in range(int(z._x(1100)), int(z._x(1400))))
 
 
 def test_vorschlag_vorlaeufig_naechster_verwerfen(fenster):
@@ -1340,3 +1344,39 @@ def test_korb_umbenennen(fenster):
     f.clip_umbenennen(mt, "Pult 1. Hälfte")
     assert f._teil_name(mt) == "Pultton Pult 1. Hälfte"
     assert "Umbenennen\tF2" in [e[0] for e in f.korb_menue(h1, []) if isinstance(e, tuple)]
+
+
+def test_ein_monitor_spur_mosaik(fenster):
+    """Ein Monitor: Klick auf eine Spur zeigt sie (auch die Wiedergabespur), Tab = Mosaik;
+    der zweite Player kommt nur beim Schnitte-Bearbeiten dazu (Aus | Ein)."""
+    f = fenster
+    f.springen(1200)                                   # Wiedergabe: Hand
+    a, k = f.programm.ansichten[-1]
+    assert a[:2] == (0, True) and k["titel"] == "Wiedergabe · Hand"
+    f.quelle_setzen(True)                              # Mosaik, laufende Kamera umrahmt
+    a, k = f.programm.ansichten[-1]
+    assert a[1] is False and a[0] == 0
+    f._spur_waehlen(2)                                 # Klick auf Stativ → zurück auf Spur
+    a, k = f.programm.ansichten[-1]
+    assert not f.mosaik and f.a_spur.isChecked() and k["titel"] == "Spur · 3  Stativ"
+    f._spur_wechseln(1)                                # Umschalt+↓ nach der letzten: Wiedergabe
+    assert f.zeitleiste.wiedergabe_gewaehlt and f.programm.ansichten[-1][1]["titel"] == "Wiedergabe · Hand"
+    f._spur_wechseln(1)
+    assert not f.zeitleiste.wiedergabe_gewaehlt and f.zeitleiste.gewaehlt == 0
+    assert not f.quelle_an
+    f.trimmen_setzen(True)
+    assert f.quelle_an and f.quelle.sichtbar
+    f.trimmen_setzen(False)
+    assert not f.quelle_an and not f.quelle.sichtbar
+
+
+def test_video_vollbild(sichtbar):
+    f = sichtbar
+    f.video_vollbild()
+    assert f._video_voll is not None and not f.unten.isVisible() and not f.menuBar().isVisible()
+    f.esc()                                            # Esc zuerst: Vollbild verlassen
+    assert f._video_voll is None and f.unten.isVisible() and f.menuBar().isVisible()
+    f.dock.hide()
+    f.video_vollbild()
+    f.video_vollbild()                                 # Doppelklick schaltet zurück
+    assert f._video_voll is None and not f.dock.isVisible()   # Seitenleiste bleibt, wie sie war

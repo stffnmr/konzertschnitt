@@ -7,9 +7,10 @@ bildfüllend) entsteht durch Zoom und Verschieben desselben Bildes – sie kann
 nicht asynchron werden. In der Schnittvorschau enthält die Schnittliste nur
 die behaltenen Bereiche; die Abspielzeit ist dann die Zeit im fertigen Video.
 
-Das Hauptfenster benutzt zwei Player auf derselben Datei: Programm (mit Ton)
-und Quelle (stumm, folgt dem Programm). Ein Klick auf eine Mosaik-Kachel
-meldet ``kachelGeklickt``.
+Das Hauptfenster hat einen Monitor (mit Ton): gewählte Spur, Wiedergabespur
+oder Mosaik. Nur beim Schnitte-Bearbeiten kommt ein zweiter, stummer Player
+auf derselben Datei dazu (Aus | Ein). Ein Klick auf eine Mosaik-Kachel meldet
+``kachelGeklickt``, ein Doppelklick ins Bild ``doppelklick`` (Vollbild).
 """
 
 import locale
@@ -24,6 +25,7 @@ from .. import proxy
 class Player(QWidget):
     fehler = Signal(str)
     kachelGeklickt = Signal(int)     # Klick auf eine Kachel im Mosaik
+    doppelklick = Signal()           # Doppelklick ins Bild
 
     def __init__(self, parent=None, ton=True):
         super().__init__(parent)
@@ -52,7 +54,15 @@ class Player(QWidget):
                                osd_level=0, idle=True, vo="gpu,x11",
                                **({} if self.ton else {"aid": "no"}))
             self.mpv.register_key_binding("MBTN_LEFT", self._maus_klick)
+            self.mpv.register_key_binding("MBTN_LEFT_DBL", self._doppel)
         return self.mpv
+
+    def _doppel(self, zustand, *_):
+        if zustand.startswith(("d", "p")):
+            self.doppelklick.emit()           # mpv-Thread → GUI-Thread (queued)
+
+    def mouseDoubleClickEvent(self, e):
+        self.doppelklick.emit()               # falls Qt den Doppelklick bekommt (noch kein Video)
 
     def _maus_klick(self, zustand, *_):
         """Läuft im mpv-Thread; das Signal wird in den GUI-Thread gereicht."""

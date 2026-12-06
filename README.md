@@ -82,9 +82,13 @@ liegt, kommt ins Video; leere Abschnitte bleiben schwarz. Jede Kamera bleibt in
 ihrer eigenen Spur, außer sie liegt gerade oben. Legt man einen Clip hoch, geht
 der bisherige automatisch „nach Hause“ – nichts kann verrutschen.
 
-**Zwei Monitore:** rechts das Programm (Inhalt der Wiedergabespur), links die
-Quelle: Mosaik aller Kameras (Klick auf eine Kachel = Kamera ab hier) oder die
-gewählte Spur.
+**Ein Monitor:** Er zeigt die angeklickte Spur. Das ist entweder die
+Wiedergabespur (der fertige Schnitt, mit **V** in Videozeit) oder eine Kamera.
+Tab schaltet auf das Mosaik aller Kameras um; die laufende ist dort umrahmt, und
+ein Klick auf eine Kachel bedeutet „Kamera ab hier“. Ein Klick auf eine Spur
+schaltet wieder auf Spur. Nur bei **T** (Schnitte bearbeiten) teilt sich der
+Monitor in Aus | Ein. Ein Doppelklick ins Video öffnet das Vollbild; die
+Tastenkürzel gehen weiter, und Doppelklick oder Esc führt zurück.
 
 **Zwei Arbeitsweisen:**
 
@@ -103,7 +107,8 @@ Kürzeln erzeugt). Das Wichtigste:
 | Leertaste · J / K / L | Abspielen/Pause · 3 s zurück und weiter / Pause / schneller |
 | ← / → · Umschalt · Alt · Bild↑/↓ | 1 Bild · 5 Bilder · 1 s · 10 s (Abspielkopf bzw. gewählter Schnitt/Clip) |
 | ↑ / ↓ · Strg+Bild↑/↓ | vorheriger/nächster Schnitt · vorheriges/nächstes Lied |
-| Umschalt+↑/↓ · Tab | Spur wählen · Quelle Mosaik ↔ Spur |
+| Umschalt+↑/↓ · Tab | Spur wählen (Wiedergabe, Kamera 1, 2 …) · Monitor Spur ↔ Mosaik |
+| Doppelklick ins Video · Umschalt+F11 | Video im Vollbild (Kürzel gehen weiter), Esc zurück |
 | **1 … 9 / 0**, Klick ins Mosaik | ab hier Kamera n bzw. schwarz (auch beim Abspielen) |
 | Strg+1 … 9 / Strg+0, Enter | ganzer Abschnitt: Kamera n / schwarz, gewählte Spur |
 | Clip in die Wiedergabespur ziehen / doppelklicken | hoch; der alte geht nach Hause (heraus = schwarz) |
@@ -119,7 +124,8 @@ Kürzeln erzeugt). Das Wichtigste:
 | Umschalt+Ziehen sonst, I / O | Zeitbereich markieren – für **Auslassen** (X, mit Schwarzblende Umschalt+X) |
 | Umschalt+Entf | Clip (Zeitleiste) bzw. gewählte Dateien im Korb aus dem Projekt entfernen – die Dateien bleiben |
 | Rechtsklick auf Clip | beim Ausrichten: teilen, in den Korb, entfernen, **durch andere Datei ersetzen** (z. B. reparierter Pultton, gleicher Anfang) |
-| Strg+P · Strg+Enter · N | passend einfügen · Vorschlag übernehmen · nächster Treffer |
+| Strg+P · ✓ → ✗ am Vorschlag | passend einfügen · bestätigen / nächster Treffer (N) / zurück in den Korb |
+| F2 im Korb | Clip umbenennen |
 | I / O, Umschalt+Ziehen · X / Umschalt+X / U | Bereich · auslassen / mit Schwarz / wiederherstellen |
 | M · Rechtsklick/Doppelklick auf Marker | Lied-Marker setzen · umbenennen/verschieben/löschen |
 | Umschalt+Pos1 / Umschalt+Ende | Videoanfang / Videoende hier |
@@ -129,8 +135,7 @@ Kürzeln erzeugt). Das Wichtigste:
 | Strg+Z / Strg+Umschalt+Z | Rückgängig / Wiederholen (mit Meldung im Protokoll) |
 
 Ein farbiges Band über der Zeitleiste zeigt, welcher Modus gerade gilt.
-Gespeichert wird automatisch. Ansicht › Quellmonitor zeigen schaltet den
-zweiten Player ab, falls der Rechner zu langsam ist.
+Gespeichert wird automatisch.
 
 Hinweis Cinnamon/GNOME: Strg+Alt+←/→ wechselt dort die Arbeitsfläche. Die
 Schnittmarke wird deshalb mit Maus und Mausrad bewegt; statt Strg+Alt+Klick
@@ -158,9 +163,10 @@ tests/          synthetisches Material mit bekannter Wahrheit; Render wird bildg
   Schnitte gehen immer durch alle Spuren; je Abschnitt liegt höchstens eine
   Kamera in der Wiedergabespur (`kamera: null` = schwarz, Projektformat 2).
   Schnitte ohne Kamerawechsel bleiben stehen (Vorauswahl beim Sichten).
-- **Zwei Player auf demselben Mosaik-Proxy** statt einer Multicam-Engine: Der
-  Quellmonitor ist stumm und wird nachgeführt, sobald er mehr als 2 Bilder
-  vom Programm abweicht.
+- **Ein Player auf dem Mosaik-Proxy** statt einer Multicam-Engine: Spur,
+  Wiedergabe und Mosaik sind dasselbe Bild, gezoomt oder nicht. Nur beim
+  Schnitte-Bearbeiten läuft ein zweiter, stummer Player für „Aus“ mit, der
+  nachgeführt wird, sobald er mehr als 2 Bilder abweicht.
   Ein Verschieben gegen den Ton (Slip) gibt es nicht, weil es praktisch nie
   vorkommt. Falls doch, kann es später als Versatz pro Abschnitt dazukommen.
 - **JSON ist die Wahrheit, `.kdenlive` wird erzeugt.** Empfehlung: Feinschliff

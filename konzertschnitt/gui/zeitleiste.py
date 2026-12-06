@@ -11,7 +11,7 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Clip in die Wiedergabespur ziehen oder doppelklicken → er kommt hoch, der
   bisherige Clip dort geht in seine eigene Spur zurück („nach Hause“)
 * Clip aus der Wiedergabespur herausziehen oder doppelklicken → nach Hause
-* Klick auf Spurkopf oder Clip → Spur wählen (Quellmonitor)
+* Klick auf eine Spur (auch die Wiedergabespur) → der Monitor zeigt sie
 * Schnittmodus (Strg gedrückt, Mauszeiger „|“): Klick setzt einen Schnitt
 * Schnittmarke (Strg+Alt): folgt der Maus bildgenau, Mausrad = 1 Bild
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
@@ -150,7 +150,7 @@ class Zeitleiste(QWidget):
     spurUmschalten = Signal(str, str)        # (Kamera oder "Master", "sichtbar"/"ton")
     kameraGewaehlt = Signal(int, str)        # (Frame, Kamera) → Abschnitt in die Wiedergabespur
     nachHause = Signal(int)                  # Frame → Abschnitt der Wiedergabespur leeren
-    spurGewaehlt = Signal(int, bool)         # (Kamera-Index, Klick auf den Spurkopf)
+    spurGewaehlt = Signal(int, bool)         # (Kamera-Index, −1 = Wiedergabespur; Klick auf den Spurkopf)
     schnittKlick = Signal()                  # Klick im Schnittmodus
     schnittmarkeBewegt = Signal(int)         # Master-Frame der Schnittmarke
     schnittGewaehlt = Signal(int)            # Index in projekt.schnitt (Anfasser angeklickt)
@@ -176,7 +176,8 @@ class Zeitleiste(QWidget):
         self.links = 0.0          # Achsen-Frame am linken Rand
         self.ppf = 0.05           # Pixel pro Frame
         self.auswahl = None       # (von, bis) in Master-Frames
-        self.gewaehlt = 0         # gewählte Kameraspur (Quellmonitor)
+        self.gewaehlt = 0         # gewählte Kameraspur (Monitor zeigt sie)
+        self.wiedergabe_gewaehlt = True   # statt einer Kamera ist die Wiedergabespur gewählt
         self.schneidemodus = False
         self.schnittmarke = None  # Master-Frame oder None
         self.trimmen = False      # Schnitte bearbeiten: Anfasser zeigen
@@ -276,6 +277,9 @@ class Zeitleiste(QWidget):
     def _frame(self, x):
         """Pixel → Master-Frame (auf ganze Bilder gerastet)."""
         return int(self.achse.zu_master(int(round(self.links + (x - KOPF) / self.ppf))))
+
+    def _spur_gewaehlt(self, i):
+        return not self.wiedergabe_gewaehlt and i == self.gewaehlt
 
     def _zeile(self, y):
         """('lineal'|'griff'|'wiedergabe'|'luft'|'kamera'|'master'|'marker', index)"""
@@ -400,7 +404,7 @@ class Zeitleiste(QWidget):
         abschnitte = list(self._sichtbare_abschnitte())
         for i, k in enumerate(p.kameras):
             y = SPUREN_Y + i * SPUR
-            g.fillRect(KOPF, y, b - KOPF, SPUR - 1, QColor("#2c2f36" if i == self.gewaehlt else "#262626"))
+            g.fillRect(KOPF, y, b - KOPF, SPUR - 1, QColor("#2c2f36" if self._spur_gewaehlt(i) else "#262626"))
             c = farbe(i)
             if not k.sichtbar:
                 c = c.darker(250)
@@ -423,7 +427,7 @@ class Zeitleiste(QWidget):
         # Wiedergabespur: nur dieses Material kommt ins Video. Wo die gewählte
         # Kamera (nicht mehr) Material hat – z. B. Clip entfernt –, ist einfach
         # eine Lücke: schwarz, wie eine leere Wiedergabespur.
-        g.fillRect(KOPF, WIEDER_Y, b - KOPF, WIEDER - 1, QColor("#050505"))
+        g.fillRect(KOPF, WIEDER_Y, b - KOPF, WIEDER - 1, QColor("#10141c" if self.wiedergabe_gewaehlt else "#050505"))
         for _, von, bis, kam in abschnitte:
             if kam not in namen:
                 continue
@@ -554,12 +558,12 @@ class Zeitleiste(QWidget):
         if self.trimmen:
             g.setPen(QColor("#ffd200"))
             g.drawText(QRectF(12, LINEAL, KOPF - 14, GRIFF), Qt.AlignVCenter, "Schnitte bearbeiten")
-        g.fillRect(0, WIEDER_Y, KOPF, WIEDER - 1, QColor("#3a3a3a"))
+        g.fillRect(0, WIEDER_Y, KOPF, WIEDER - 1, QColor("#3d4f6a" if self.wiedergabe_gewaehlt else "#3a3a3a"))
         g.setPen(QColor("#fff"))
         g.drawText(QRectF(12, WIEDER_Y, KOPF - 14, WIEDER), Qt.AlignVCenter, "▶  Wiedergabe")
         for i, k in enumerate(p.kameras):
             y = SPUREN_Y + i * SPUR
-            if i == self.gewaehlt:
+            if self._spur_gewaehlt(i):
                 g.fillRect(0, y, KOPF, SPUR - 1, QColor("#3d4f6a"))
             g.fillRect(0, y + 4, 6, SPUR - 9, farbe(i))
             g.setPen(QColor("#eee"))
@@ -1158,8 +1162,7 @@ class Zeitleiste(QWidget):
         elif art in ("kamera", "wiedergabe"):
             # Klick in eine Spur wählt nur – der Abspielkopf bleibt stehen (wie in
             # Premiere/Resolve/Kdenlive); gesetzt wird er nur im Zeitlineal.
-            if art == "kamera":
-                self.spurGewaehlt.emit(i, False)
+            self.spurGewaehlt.emit(i if art == "kamera" else -1, False)
             self._ziehen = ("klick", art, i, x, y, frame)
         elif art in ("lineal", "griff"):
             self._ziehen = ("kopf",)
@@ -1340,6 +1343,8 @@ class Zeitleiste(QWidget):
                 self.spurGewaehlt.emit(i, True)
         elif art == "master" and x >= KOPF - 24:
             self.spurUmschalten.emit("Master", "ton")
+        elif art == "wiedergabe":
+            self.spurGewaehlt.emit(-1, True)
 
     def _kontextmenue(self, e, art, i, frame):
         menue = QMenu(self)
