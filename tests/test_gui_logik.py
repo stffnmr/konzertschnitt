@@ -246,7 +246,8 @@ def test_maus_clip_hoch_und_nach_hause(sichtbar):
     _maus(z, "zug", x + 1, y_stativ - 20)
     _maus(z, "zug", x + 1, y_wieder)
     _maus(z, "los", x + 1, y_wieder)
-    assert f.p.kamera_bei(1100) == "Stativ" and f.p.kamera_bei(1200) == "Hand" and z.gewaehlt == 2
+    assert f.p.kamera_bei(1100) == "Stativ" and f.p.kamera_bei(1200) == "Hand"
+    assert z.gewaehlt == 0 and z.wiedergabe_gewaehlt              # Klick in die Spur wählt nicht
     _maus(z, "druck", x, y_wieder)                   # wieder herausziehen → nach Hause
     _maus(z, "zug", x, y_wieder + 30)
     _maus(z, "los", x, y_stativ)
@@ -268,7 +269,13 @@ def test_spurklick_bewegt_abspielkopf_nicht(sichtbar):
     _maus(z, "druck", z._x(1100), y)
     _maus(z, "zug", z._x(1400), y + 2)
     _maus(z, "los", z._x(1400), y + 2)
-    assert z.position == 300 and z.gewaehlt == 2
+    assert z.position == 300 and z.gewaehlt == 0 and z.wiedergabe_gewaehlt   # nur der Spurkopf wählt
+    _maus(z, "druck", 20, zl.SPUREN_Y + 2 * zl.SPUR + zl.SPUR / 2)            # Klick auf den Kopf „Stativ“
+    _maus(z, "los", 20, zl.SPUREN_Y + 2 * zl.SPUR + zl.SPUR / 2)
+    assert z.gewaehlt == 2 and not z.wiedergabe_gewaehlt and z.position == 300
+    _maus(z, "druck", 20, zl.WIEDER_Y + zl.WIEDER / 2)                         # Kopf „Wiedergabe“
+    _maus(z, "los", 20, zl.WIEDER_Y + zl.WIEDER / 2)
+    assert z.wiedergabe_gewaehlt
     _maus(z, "doppel", z._x(1100), y)                   # Stativ hoch – Abspielkopf bleibt
     assert f.p.kamera_bei(1100) == "Stativ" and z.position == 300
     _maus(z, "druck", z._x(800), zl.LINEAL / 2)         # Lineal setzt
@@ -1091,7 +1098,7 @@ def test_vorschlag_in_der_spur_anklicken_und_ablegen(sichtbar, monkeypatch):
     y = zl.SPUREN_Y + 2.5 * zl.SPUR                       # Spur 3 = Stativ
     _maus(z, "druck", z._x(v + 500), y)
     _maus(z, "los", z._x(v + 500), y)
-    assert z.gewaehlt == 2 and f.korb.gewaehlte_teile() == [stativ] and stativ.versatz is None
+    assert z.gewaehlt == 0 and f.korb.gewaehlte_teile() == [stativ] and stativ.versatz is None
     f._vorschlag_aktion(stativ, "ok")                     # = Rechtsklick „übernehmen“
     assert round(stativ.versatz * 25) == v and not f.vorschlaege
 

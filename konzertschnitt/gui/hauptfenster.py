@@ -1092,9 +1092,6 @@ class Hauptfenster(QMainWindow):
         self.korb.auswaehlen([t])                     # Übernehmen/Verwerfen/N wirken auf die Auswahl
         if was == "waehlen":
             self._clip_gewaehlt(t)                    # orange Ton-Welle über dem Pultton
-            k = self.p.spur_von(t)
-            if k is not None:
-                self._spur_waehlen(self.p.kameras.index(k))
             self.statusBar().showMessage("Vorschlag gewählt – abspielen und ansehen; Rechtsklick: übernehmen, "
                                          "nächster Treffer, verwerfen", 6000)
         elif was == "zeigen":
@@ -1482,9 +1479,6 @@ class Hauptfenster(QMainWindow):
         self.springen(max(0, ziel))
         self.zeitleiste.zeigen(self.zeitleiste.position)
         self._clip_gewaehlt(t)
-        k = self.p.spur_von(t)
-        if k is not None:                             # Kamera als Quelle zeigen: Vorschlag groß ansehen
-            self._spur_waehlen(self.p.kameras.index(k))
 
     def _material_geaendert(self):
         """Nach Platzieren/Verschieben: Anzeige erneuern. Die Vorschau ist nur
@@ -2748,8 +2742,9 @@ class Hauptfenster(QMainWindow):
             self._kamera_fuer_abschnitt(self.zeitleiste.position, self.p.kameras[self.zeitleiste.gewaehlt].name)
 
     def _spur_waehlen(self, i, kopf=False):
-        """Spur anklicken = der Monitor zeigt sie (−1 = Wiedergabespur); aus
-        dem Mosaik wird dabei auf Spur umgeschaltet."""
+        """Spurkopf anklicken = der Monitor zeigt diese Spur (−1 = Wiedergabe‑
+        spur); aus dem Mosaik wird dabei auf Spur umgeschaltet. Nur der
+        Spurkopf (und Umschalt+↑/↓) wählt – ein Klick in die Spur nicht."""
         z = self.zeitleiste
         z.wiedergabe_gewaehlt = i < 0
         if i >= 0:
@@ -3009,13 +3004,13 @@ Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutsch
 <h3>Maus</h3>
 <table cellspacing=4>
 <tr><td>Klick/Ziehen im Zeitlineal</td><td>Abspielkopf (nur dort)</td></tr>
-<tr><td>Klick in eine Spur</td><td>wählt nur – der Abspielkopf bleibt stehen</td></tr>
+<tr><td>Klick in eine Spur</td><td>Abspielkopf und gezeigte Spur bleiben</td></tr>
 <tr><td>Mauslinie (gestrichelt)</td><td>zeigt bildgenau die Stelle unter der Maus, Zeit oben im Lineal</td></tr>
 <tr><td>Strg+Klick in die Zeitleiste</td><td>Schnitt am Abspielkopf (auch beim Abspielen)</td></tr>
 <tr><td>Strg+Alt halten</td><td>eigene Schnittmarke folgt der Maus, Mausrad = 1 Bild, Klick schneidet dort</td></tr>
 <tr><td>Clip in die Wiedergabespur ziehen / doppelklicken</td><td>kommt hoch, der alte geht nach Hause</td></tr>
 <tr><td>Clip aus der Wiedergabespur ziehen / doppelklicken</td><td>nach Hause (schwarz)</td></tr>
-<tr><td>Klick auf eine Spur (auch die Wiedergabespur)</td><td>der Monitor zeigt sie (schaltet vom Mosaik auf Spur); Tab = Spur ↔ Mosaik</td></tr>
+<tr><td>Klick auf einen Spurkopf (auch Wiedergabe)</td><td>der Monitor zeigt diese Spur (schaltet vom Mosaik auf Spur); Tab = Spur ↔ Mosaik</td></tr>
 <tr><td>Doppelklick ins Video</td><td>Video im Vollbild (Tastenkürzel gehen weiter); Doppelklick oder Esc zurück</td></tr>
 <tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
 <tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>

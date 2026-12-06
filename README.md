@@ -82,11 +82,12 @@ liegt, kommt ins Video; leere Abschnitte bleiben schwarz. Jede Kamera bleibt in
 ihrer eigenen Spur, außer sie liegt gerade oben. Legt man einen Clip hoch, geht
 der bisherige automatisch „nach Hause“ – nichts kann verrutschen.
 
-**Ein Monitor:** Er zeigt die angeklickte Spur. Das ist entweder die
+**Ein Monitor:** Er zeigt die Spur, deren Kopf angeklickt ist. Das ist entweder die
 Wiedergabespur (der fertige Schnitt, mit **V** in Videozeit) oder eine Kamera.
 Tab schaltet auf das Mosaik aller Kameras um; die laufende ist dort umrahmt, und
-ein Klick auf eine Kachel bedeutet „Kamera ab hier“. Ein Klick auf eine Spur
-schaltet wieder auf Spur. Nur bei **T** (Schnitte bearbeiten) teilt sich der
+ein Klick auf eine Kachel bedeutet „Kamera ab hier“. Welche Spur gezeigt wird,
+ändert nur ein Klick auf ihren Spurkopf (links); das schaltet auch vom Mosaik
+zurück auf Spur. Nur bei **T** (Schnitte bearbeiten) teilt sich der
 Monitor in Aus | Ein. Ein Doppelklick ins Video öffnet das Vollbild; die
 Tastenkürzel gehen weiter, und Doppelklick oder Esc führt zurück.
 
@@ -112,7 +113,7 @@ Kürzeln erzeugt). Das Wichtigste:
 | **1 … 9 / 0**, Klick ins Mosaik | ab hier Kamera n bzw. schwarz (auch beim Abspielen) |
 | Strg+1 … 9 / Strg+0, Enter | ganzer Abschnitt: Kamera n / schwarz, gewählte Spur |
 | Clip in die Wiedergabespur ziehen / doppelklicken | hoch; der alte geht nach Hause (heraus = schwarz) |
-| Klick/Ziehen im Zeitlineal | Abspielkopf setzen (nur dort) – ein Klick in eine Spur wählt nur; die gestrichelte Mauslinie zeigt die Stelle unter der Maus |
+| Klick/Ziehen im Zeitlineal | Abspielkopf setzen (nur dort) – ein Klick in eine Spur ändert weder Abspielkopf noch gezeigte Spur; die gestrichelte Mauslinie zeigt die Stelle unter der Maus |
 | **Strg halten** + Klick, C | Schnitt am Abspielkopf (auch beim Abspielen) |
 | **Strg+Alt halten** | eigene Schnittmarke folgt der Maus (Mausrad 1 Bild); Klick/C schneidet dort |
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |

@@ -11,7 +11,7 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Clip in die Wiedergabespur ziehen oder doppelklicken → er kommt hoch, der
   bisherige Clip dort geht in seine eigene Spur zurück („nach Hause“)
 * Clip aus der Wiedergabespur herausziehen oder doppelklicken → nach Hause
-* Klick auf eine Spur (auch die Wiedergabespur) → der Monitor zeigt sie
+* Klick auf einen Spurkopf (auch Wiedergabe) → der Monitor zeigt diese Spur
 * Schnittmodus (Strg gedrückt, Mauszeiger „|“): Klick setzt einen Schnitt
 * Schnittmarke (Strg+Alt): folgt der Maus bildgenau, Mausrad = 1 Bild
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
@@ -24,7 +24,8 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
   oder heraus; markierte Clips bewegen sich gemeinsam. Rechtsklick: teilen,
   in den Korb, entfernen, ersetzen. Clips aus dem Korb werden in ihre Spur
   gezogen. Vorschläge erscheinen gestrichelt.
-* Abspielkopf: nur Klick/Ziehen im Zeitlineal. Ein Klick in eine Spur wählt nur.
+* Abspielkopf: nur Klick/Ziehen im Zeitlineal. Ein Klick in eine Spur ändert weder
+  Abspielkopf noch gezeigte Spur.
 * Mauslinie: eine feine Linie folgt der Maus bildgenau, Zeit oben im Lineal.
 * Umschalt+Ziehen (außer in den Spuren beim Ausrichten) → Zeitbereich markieren
   (für Auslassen: X bzw. Umschalt+X)
@@ -1103,9 +1104,7 @@ class Zeitleiste(QWidget):
             return
         geist = self._geist_bei(art, i, frame) if art in ("kamera", "master") else None
         if geist is not None and not (self.ausrichten and self._clip_bei(art, i, frame) is not None):
-            # Klick auf einen Vorschlag: wählen (Korb, Quelle, orange Ton-Welle) – nichts wird abgelegt
-            if art == "kamera":
-                self.spurGewaehlt.emit(i, False)
+            # Klick auf einen Vorschlag: wählen (Korb, orange Ton-Welle) – nichts wird abgelegt
             self.vorschlagAktion.emit(geist, "waehlen")
             self.update()
             return
@@ -1160,9 +1159,9 @@ class Zeitleiste(QWidget):
             self.aktiver_schnitt = s
             self.schnittGewaehlt.emit(s)
         elif art in ("kamera", "wiedergabe"):
-            # Klick in eine Spur wählt nur – der Abspielkopf bleibt stehen (wie in
-            # Premiere/Resolve/Kdenlive); gesetzt wird er nur im Zeitlineal.
-            self.spurGewaehlt.emit(i if art == "kamera" else -1, False)
+            # Klick in eine Spur: der Abspielkopf bleibt stehen (wie in Premiere/
+            # Resolve/Kdenlive), gesetzt wird er nur im Zeitlineal. Welche Spur
+            # der Monitor zeigt, ändert nur ein Klick auf den Spurkopf.
             self._ziehen = ("klick", art, i, x, y, frame)
         elif art in ("lineal", "griff"):
             self._ziehen = ("kopf",)
