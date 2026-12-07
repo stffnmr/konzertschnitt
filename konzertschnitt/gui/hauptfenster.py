@@ -2177,11 +2177,12 @@ class Hauptfenster(QMainWindow):
         s = self.zeitleiste.aktiver_schnitt
         return s if self.trimmen and s is not None and 0 < s < len(self.p.schnitt) else None
 
-    def _trimansicht(self, frame):
-        """Steht der Abspielkopf auf dem gewählten Schnitt? Dann zeigt die
-        Quelle das letzte Bild davor (Aus), das Programm das erste danach (Ein)."""
+    def _schnitt_bild(self):
+        """Gewählter Schnitt beim Bearbeiten (und nicht beim Abspielen): Dann
+        zeigt der Monitor diesen Schnitt – Aus | Ein –, egal wo der Abspielkopf
+        steht. Sonst None."""
         s = self._aktiver()
-        return s is not None and self.p.schnitt[s].ab == frame and not self.programm.spielt
+        return self.p.schnitt[s].ab if s is not None and not self.programm.spielt else None
 
     def springen(self, frame):
         if not self.p:
@@ -2189,9 +2190,11 @@ class Hauptfenster(QMainWindow):
         frame = max(0, min(int(frame), self.p.master_frames - 1))
         if self._edl is not None and self.p.master_zu_ausgabe(frame) is None:
             frame = self.p.ausgabe_zu_master(self.zeitleiste.achse.zu_achse(frame))   # ausgelassen → an die Fuge
-        self.programm.springen(self._ziel(frame))
+        schnitt = self._schnitt_bild()             # gewählter Schnitt: Monitor zeigt ihn, Kopf bleibt
+        bild = frame if schnitt is None else schnitt
+        self.programm.springen(self._ziel(bild))
         if self.quelle_an:
-            self.quelle.springen(self._ziel(frame - 1 if self._trimansicht(frame) else frame))
+            self.quelle.springen(self._ziel(bild - 1 if schnitt is not None else bild))
         self.zeitleiste.position_setzen(frame, folgen=False)
         self._ansicht(frame)
 
@@ -2287,6 +2290,7 @@ class Hauptfenster(QMainWindow):
             schnitt = self.p.schnitt[s].ab
             rand = round(2 * self._fps())
             self._halt_bei = schnitt + rand
+            self._kopf_vorher = self.zeitleiste.position   # danach steht der Abspielkopf wieder hier
             self.programm.springen(self._ziel(max(0, schnitt - rand)))
             self.zeitleiste.position_setzen(max(0, schnitt - rand), folgen=False)
         f = self._ziel(self.zeitleiste.position)
@@ -2303,9 +2307,9 @@ class Hauptfenster(QMainWindow):
         for pl in self._player():
             pl.pause()
         self._halt_bei = None
-        s = self._aktiver()
-        if s is not None:
-            self.springen(self.p.schnitt[s].ab)
+        vorher, self._kopf_vorher = getattr(self, "_kopf_vorher", None), None
+        if self._aktiver() is not None:
+            self.springen(self.zeitleiste.position if vorher is None else vorher)
         elif spielte:
             self.springen(self._player_master())
 
@@ -2401,6 +2405,9 @@ class Hauptfenster(QMainWindow):
 
     def _ansicht(self, frame, erzwingen=False):
         p = self.p
+        schnitt = self._schnitt_bild()
+        if schnitt is not None:
+            frame = schnitt                          # gewählter Schnitt: Aus | Ein an seiner Stelle
         namen = [k.name for k in p.kameras]
         kam = p.kamera_bei(frame)
         idx = namen.index(kam) if kam in namen else -1
@@ -2449,7 +2456,8 @@ class Hauptfenster(QMainWindow):
         else:
             self.bedien.zeit.setText(zeitcode(zeige, fps))
             self.bedien.info.setText(f"▶ {kam or 'leer'}")
-        self.bedien.zeit.setStyleSheet("color: #ffa000;" if self.schnittmarke is not None else "")
+        self.bedien.zeit.setStyleSheet("color: #ffa000;" if self.schnittmarke is not None
+                                       else "color: #ffd200;" if schnitt is not None else "")   # zeigt Marke/Schnitt
         self.status_pos.setText(f"Konzertzeit {zeitcode(frame, fps)}  │  Wiedergabe: {kam or 'leer'}  │  "
                                 f"Video {self._ausgabe_text(frame)} von {zeitcode(p.ausgabe_frames(), fps)}")
 
@@ -2654,14 +2662,13 @@ class Hauptfenster(QMainWindow):
             return
         z.aktiver_schnitt = i
         self._aus_monitor(True)
-        ab = self.p.schnitt[i].ab
-        self.springen(ab)
-        z.zeigen(ab)
+        self.springen(z.position)                     # Abspielkopf bleibt; der Monitor zeigt Aus | Ein
+        z.zeigen(self.p.schnitt[i].ab)
         z.update()
         self._modus_anzeigen()
 
     def _schnitt_bewegt(self, i):
-        self.springen(self.p.schnitt[i].ab)
+        self.springen(self.zeitleiste.position)
 
     def _schnitt_ruecken(self, n):
         s = self._aktiver()
@@ -2683,7 +2690,7 @@ class Hauptfenster(QMainWindow):
             self.statusBar().showMessage("Weiter geht es nicht – der Nachbarschnitt liegt im Weg", 3000)
             return
         self._geaendert()
-        self.springen(self.p.schnitt[s].ab)
+        self.springen(self.zeitleiste.position)
         self.zeitleiste.zeigen(self.p.schnitt[s].ab)
 
     # ================= Schnitt =================

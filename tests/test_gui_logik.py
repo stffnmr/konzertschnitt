@@ -198,22 +198,22 @@ def test_schnitte_bearbeiten(fenster):
     assert not f.quelle_an and "Schnitt anklicken" in f.modusband.text()
     f._schritt(1, 1)                                  # ohne Wahl: → bewegt nur den Abspielkopf
     assert f.p.schnitt[1].ab == 1000 and f.zeitleiste.position == 981
-    f.zeitleiste.schnittGewaehlt.emit(1)              # Klick auf den Anfasser
-    assert f.zeitleiste.aktiver_schnitt == 1 and f.zeitleiste.position == 1000 and f.quelle_an
+    f.zeitleiste.schnittGewaehlt.emit(1)              # Klick auf den Anfasser: Abspielkopf bleibt
+    assert f.zeitleiste.aktiver_schnitt == 1 and f.zeitleiste.position == 981 and f.quelle_an
     assert "SCHNITT GEWÄHLT" in f.modusband.text()
     assert f.programm.pos == 1000 and f.quelle.pos == 999          # Ein / Aus
     a, k = f.quelle.ansichten[-1]
     assert k["titel"] == "Aus · Seite" and f.programm.ansichten[-1][1]["titel"] == "Ein · Hand"
     f._schritt(1, 1)                                  # → verschiebt den Schnitt
     f._schritt(5, 5)
-    assert f.p.schnitt[1].ab == 1006 and f.programm.pos == 1006
+    assert f.p.schnitt[1].ab == 1006 and f.programm.pos == 1006 and f.zeitleiste.position == 981
     f.rueckgaengig()                                  # Pfeilschritte am selben Schnitt = ein Schritt
     assert f.p.schnitt[1].ab == 1000
     f.player_umschalten()                             # Schnitt ansehen
     assert f._halt_bei == 1000 + 50 and f.programm.pos == 1000 - 50 and f.programm.spielt
     f.programm.pos = 1060
-    f._tick()                                         # über das Ende → anhalten, zurück auf den Schnitt
-    assert not f.programm.spielt and f.zeitleiste.position == 1000
+    f._tick()                                         # über das Ende → anhalten, Monitor wieder auf dem Schnitt
+    assert not f.programm.spielt and f.zeitleiste.position == 981 and f.programm.pos == 1000
     f.schnitt_entfernen()                             # Entf löscht den gewählten Schnitt, danach ist keiner gewählt
     assert f.p.schnitt_bei(1000) is None and f.zeitleiste.aktiver_schnitt is None and not f.quelle_an
     f.rueckgaengig()
@@ -391,11 +391,12 @@ def test_anfasser_ziehen(sichtbar):
     _maus(z, "druck", x + 3, y)                       # erster Klick wählt nur – nichts verrutscht
     _maus(z, "zug", x + 3 + 3 * z.ppf, y)
     _maus(z, "los", x + 3 + 3 * z.ppf, y)
-    assert z.aktiver_schnitt == 1 and f.p.schnitt[1].ab == 1000 and f.zeitleiste.position == 1000
+    assert z.aktiver_schnitt == 1 and f.p.schnitt[1].ab == 1000 and f.zeitleiste.position == 990
     _maus(z, "druck", x + 3, y)                       # gewählter Schnitt: ziehen (bei jedem Zoom)
     _maus(z, "zug", x + 3 + 3 * z.ppf, y)            # drei Bilder nach rechts
     _maus(z, "los", x + 3 + 3 * z.ppf, y)
     assert f.p.schnitt[1].ab == 1003 and f.programm.pos == 1003 and f.quelle.pos == 1002
+    assert f.zeitleiste.position == 990                # Abspielkopf bleibt, wo er war
     f.rueckgaengig()                                  # ein Ziehen = ein Rückgängig-Schritt
     assert f.p.schnitt[1].ab == 1000
 
