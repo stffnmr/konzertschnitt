@@ -1,4 +1,5 @@
-"""Bedienleiste direkt über der Zeitleiste: Transport, Zeitanzeige,
+"""Bedienleiste direkt über der Zeitleiste: Werkzeuge (Auswahl, Lasso,
+Schieben, Schneiden, Schnitte bearbeiten, Lupe), Transport, Zeitanzeige,
 Schnittwerkzeuge, Monitor (Spur/Mosaik), Schnittvorschau,
 Schnitte bearbeiten und Zoom.
 
@@ -50,6 +51,19 @@ class Bedienleiste(QWidget):
         h.setSpacing(4)
         f = fenster
 
+        # Werkzeuge der Zeitleiste – genau eins ist aktiv
+        self.werkzeuge = {}
+        for name, akt, text, taste in (("auswahl", f.a_w_auswahl, "↖", "Esc"), ("lasso", f.a_w_lasso, "⬚", "R"),
+                                       ("schieben", f.a_ausrichten, "✥", "A"), ("schnitt", f.a_w_schnitt, "✂", "B"),
+                                       ("trimmen", f.a_trim, "⇤⇥", "T"), ("lupe", f.a_w_lupe, "🔍", "Z")):
+            k = _knopf(akt, text)
+            k.setMinimumWidth(34)
+            k.setToolTip(f"<b>{akt.text().replace('&', '').replace('Werkzeug: ', '')}</b> ({taste})<br>"
+                         f"{akt.statusTip()}")
+            self.werkzeuge[name] = k
+            h.addWidget(k)
+        h.addWidget(_trenner())
+
         # Transport
         for akt, text in ((f.a_anfang_springen, "⏮"), (f.a_schnitt_zurueck, "⏪"), (f.a_bild_zurueck, "◀|"),
                           (f.a_play, "▶"), (f.a_bild_vor, "|▶"), (f.a_schnitt_vor, "⏩"), (f.a_ende_springen, "⏭")):
@@ -73,7 +87,7 @@ class Bedienleiste(QWidget):
         h.addWidget(_trenner())
 
         # Schnitt
-        for akt, text in ((f.a_schnitt, "✂"), (f.a_leer, "0 Schwarz"), (f.a_trim, "Schnitte bearbeiten"),
+        for akt, text in ((f.a_schnitt, "Schnitt (C)"), (f.a_leer, "0 Schwarz"),
                           (f.a_rein, "In"), (f.a_raus, "Out"),
                           (f.a_auslassen, "Auslassen"), (f.a_auslassen_s, "Auslassen + Schwarz"), (f.a_marker, "Marker")):
             h.addWidget(_knopf(akt, text, breit=True))

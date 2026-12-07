@@ -165,24 +165,28 @@ def test_wiedergabespur_nach_hause(fenster):
     assert f.p.kamera_bei(1100) == "Stativ"
 
 
-def test_schnittmodus_und_schnittmarke(fenster):
+def test_werkzeug_schneiden(fenster):
+    """Werkzeug Schnitt: Marke folgt der Maus, Klick/C schneidet dort; abgespielt wird vom Abspielkopf."""
     f = fenster
     f.springen(400)
-    f.schneidemodus_setzen(True)
-    f.schnitt_setzen()                                # Klick im Schnittmodus → am Abspielkopf
-    assert f.p.schnitt_bei(400) == 1
-    assert f.p.kamera_bei(399) == f.p.kamera_bei(400) == "Seite"
-    f.schneidemodus_setzen(True, marke=True)          # Alt dazu
-    assert f.schnittmarke == 400
+    f.werkzeug_setzen("schnitt")
+    assert f.schnittmarke == 400 and f.a_w_schnitt.isChecked() and not f.a_w_auswahl.isChecked()
+    assert "SCHNEIDEN" in f.modusband.text()
     f._marke_bewegen(620)
-    assert f.programm.pos == 620 and f.zeitleiste.position == 400
-    f.zeitleiste.schnittmarkeBewegt.emit(621)          # Mausrad/Maus: bildweise
+    assert f.programm.pos == 620 and f.zeitleiste.position == 400      # Monitor zeigt die Marke
+    f.zeitleiste.schnittmarkeBewegt.emit(621)                          # Mausrad: bildweise
     f.schnitt_setzen()
-    assert f.p.schnitt_bei(621) is not None
-    f.schneidemodus_setzen(True, marke=False)         # Alt los → Monitore zurück zum Abspielkopf
-    assert f.schnittmarke is None and f.programm.pos == 400
-    f.schneidemodus_setzen(False)
-    assert not f.zeitleiste.schneidemodus
+    assert f.p.schnitt_bei(621) is not None and f.p.kamera_bei(620) == f.p.kamera_bei(621)
+    f.player_umschalten()
+    assert f.programm.spielt and f.programm.pos == 400                 # abspielen ab Abspielkopf
+    f._marke_bewegen(700)
+    assert f.programm.pos == 400                                       # beim Abspielen: Marke springt nicht
+    f.player_umschalten()
+    f.esc()
+    assert f.werkzeug == "auswahl" and f.schnittmarke is None and f.a_w_auswahl.isChecked()
+    assert not f.zeitleiste.schnittmarke
+
+
 
 
 def test_schnitte_bearbeiten(fenster):
@@ -290,39 +294,79 @@ def test_spurklick_bewegt_abspielkopf_nicht(sichtbar):
     _maus(z, "los", z._x(1500), y)
     assert abs(z.position - 900) <= 2                   # nur das Lineal setzt den Abspielkopf
 
-def test_tasten_strg_alt(sichtbar, monkeypatch):
+def test_werkzeuge_mit_der_maus(sichtbar, monkeypatch):
+    """Strg = Hand (ziehen verschiebt), Schnitt an der Mauslinie, Lupe, Lasso."""
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
     from konzertschnitt.gui import hauptfenster, zeitleiste as zl
     f = sichtbar
+    z = f.zeitleiste
     monkeypatch.setattr(hauptfenster.QApplication, "activeWindow", staticmethod(lambda: f))
 
     def taste(art, key, mods):
         QtWidgets.QApplication.sendEvent(f, QKeyEvent(QEvent.KeyPress if art == "d" else QEvent.KeyRelease,
                                                       key, mods))
     f.springen(400)
+    z.zoom_setzen(z.ppf * 4, 2000)
+    links = z.links
+    # Strg gehalten: Hand, Ziehen verschiebt die Zeitleiste – kein Schnitt, Abspielkopf bleibt
     taste("d", Qt.Key_Control, Qt.ControlModifier)
-    assert not f.schneidemodus                         # erst nach 150 ms allein gehalten
-    import time
-    ende = time.time() + 1
-    while not f.schneidemodus and time.time() < ende:
-        QtWidgets.QApplication.processEvents()
-        time.sleep(0.01)
-    assert f.schneidemodus and f.zeitleiste.cursor().shape() == Qt.BitmapCursor
-    assert f.modusband.isVisibleTo(f) and "SCHNITTMODUS" in f.modusband.text()
-    _maus(f.zeitleiste, "druck", f.zeitleiste._x(2000), zl.SPUREN_Y + 5, mods=Qt.ControlModifier)
-    assert f.p.schnitt_bei(400) is not None           # Klick irgendwo → Schnitt am Abspielkopf
-    taste("d", Qt.Key_Alt, Qt.ControlModifier | Qt.AltModifier)
-    assert f.schnittmarke == 400
-    _maus(f.zeitleiste, "zug", f.zeitleiste._x(700), zl.SPUREN_Y + 5, knopf=Qt.NoButton)
-    marke = f.schnittmarke
-    assert abs(marke - 700) <= 2 and f.programm.pos == marke and f.zeitleiste.position == 400
-    _maus(f.zeitleiste, "druck", f.zeitleiste._x(700), zl.SPUREN_Y + 5, mods=Qt.ControlModifier | Qt.AltModifier)
-    assert f.p.schnitt_bei(marke) is not None
-    taste("u", Qt.Key_Alt, Qt.ControlModifier)
-    assert f.schnittmarke is None and f.programm.pos == 400
+    assert z.strg and z.cursor().shape() == Qt.OpenHandCursor and f.werkzeug == "auswahl"
+    y = zl.SPUREN_Y + zl.SPUR / 2
+    _maus(z, "druck", z._x(2000), y, mods=Qt.ControlModifier)
+    _maus(z, "zug", z._x(2000) + 100, y, mods=Qt.ControlModifier)
+    _maus(z, "los", z._x(2000), y, mods=Qt.ControlModifier)
+    assert z.links < links and z.position == 400 and f.p.schnitt_bei(400) is None
     taste("u", Qt.Key_Control, Qt.NoModifier)
-    assert not f.schneidemodus and f.zeitleiste.cursor().shape() == Qt.ArrowCursor
+    assert not z.strg
+    # Schneiden: Klick schneidet an der Mauslinie
+    f.werkzeug_setzen("schnitt")
+    x = z._x(1500)
+    _maus(z, "zug", x, y, knopf=Qt.NoButton)
+    _maus(z, "druck", x, y)
+    _maus(z, "los", x, y)
+    assert f.p.schnitt_bei(z._frame(x)) is not None and z.position == 400
+    # Lupe: Klick = doppelt so nah, die Stelle bleibt unter der Maus; Rechtsklick = weiter weg
+    f.werkzeug_setzen("lupe")
+    ppf, frame = z.ppf, z._frame(x)
+    _maus(z, "druck", x, y)
+    _maus(z, "los", x, y)
+    assert z.ppf == pytest.approx(2 * ppf) and abs(z._frame(x) - frame) <= 1
+    _maus(z, "druck", x, y, knopf=Qt.RightButton)
+    assert z.ppf == pytest.approx(ppf)
+    _maus(z, "druck", x, y, mods=Qt.ShiftModifier)
+    _maus(z, "los", x, y, mods=Qt.ShiftModifier)
+    assert z.ppf == pytest.approx(ppf / 2)
+    z.alles_zeigen()
+    a, b = z._x(1000), z._x(1400)                                      # Bereich ziehen = genau den zeigen
+    _maus(z, "druck", a, y)
+    _maus(z, "zug", b, y)
+    _maus(z, "los", b, y)
+    assert abs(z._frame(zl.KOPF) - 1000) <= 3 and abs(z._frame(z.width() - 1) - 1400) <= 3
+    _maus(z, "druck", z._x(1200), zl.LINEAL / 2)                       # im Lineal: Abspielkopf wie immer
+    _maus(z, "los", z._x(1200), zl.LINEAL / 2)
+    assert abs(z.position - 1200) <= 1
+    # Lasso: Rechteck über Hand und Seite markiert deren Clips, Klick = nur dieser Clip
+    f.werkzeug_setzen("lasso")
+    assert f.ausrichten and "LASSO" in f.modusband.text()
+    z.alles_zeigen()
+    _maus(z, "druck", zl.KOPF + 2, zl.SPUREN_Y + 2)
+    _maus(z, "zug", z.width() - 2, zl.SPUREN_Y + 2 * zl.SPUR - 2)
+    _maus(z, "los", z.width() - 2, zl.SPUREN_Y + 2 * zl.SPUR - 2)
+    hand, seite = f.p.kamera("Hand").teile, f.p.kamera("Seite").teile
+    assert {id(t) for t in z.markierte()} == {id(t) for t in hand + seite}
+    h1 = hand[0]
+    xm = z._x(round(h1.versatz * 25) + 50)
+    _maus(z, "druck", xm, y)
+    _maus(z, "los", xm, y)
+    assert z.markierte() == [h1]
+    f.werkzeug_setzen("schieben")                                       # Lasso → Schieben: Markierung bleibt
+    assert z.markierte() == [h1] and f.a_ausrichten.isChecked()
+    f.esc()
+    f.esc()
+    assert f.werkzeug == "auswahl" and not f.ausrichten
+
+
 
 
 def test_anfasser_ziehen(sichtbar):
@@ -485,30 +529,6 @@ def test_drift_dialog_ohne_drift(fenster, monkeypatch):
     assert "Drift Hand" in f.korb.protokoll.toPlainText()
 
 
-def test_strg_klick_versetzt_abspielkopf_nie(sichtbar):
-    """Auch ohne erkannten Schnittmodus (Fenster hat Strg nicht gesehen) und beim Abspielen."""
-    from PySide6.QtCore import Qt
-    from konzertschnitt.gui import zeitleiste as zl
-    f = sichtbar
-    z = f.zeitleiste
-    f.springen(400)
-    assert not f.schneidemodus
-    _maus(z, "druck", z._x(2000), zl.SPUREN_Y + 5, mods=Qt.ControlModifier)
-    assert z.position == 400 and f.p.schnitt_bei(400) is not None
-    f.programm.spielt = True
-    f.programm.pos = 700                               # läuft gerade bei 700
-    _maus(z, "druck", z._x(3000), zl.WIEDER_Y + 5, mods=Qt.ControlModifier)
-    assert f.p.schnitt_bei(700) is not None and f.p.schnitt_bei(3000) is None
-    assert z.position == 400                           # der Klick selbst versetzt nichts
-    f.ausrichten_setzen(True)                          # auch beim Ausrichten: schneiden statt ziehen
-    h1 = f.p.kamera("Hand").teile[0]
-    v = h1.versatz
-    f.programm.spielt = False
-    f.springen(900)
-    _maus(z, "druck", z._x(1000), zl.SPUREN_Y + zl.SPUR / 2, mods=Qt.ControlModifier)
-    _maus(z, "zug", z._x(1200), zl.SPUREN_Y + zl.SPUR / 2, mods=Qt.ControlModifier)
-    _maus(z, "los", z._x(1200), zl.SPUREN_Y + zl.SPUR / 2)
-    assert h1.versatz == v and f.p.schnitt_bei(900) is not None
 
 
 def test_leertaste_und_pfeile_trotz_fokus_im_korb(sichtbar, monkeypatch):

@@ -44,7 +44,7 @@ also dieselbe Engine wie in Kdenlive. Ein lokal installiertes `melt` geht auch.
    Stunde), geht die Uhr des Pultrekorders falsch. „Angleichen“ spielt den
    Pultton minimal schneller/langsamer ab, skaliert alle Lagen, Schnitte und
    Marker mit und misst automatisch platzierte Clips neu ein.
-6. **Schneiden** (Wiedergabespur, Multicam, Schnittmodus, T) – siehe unten.
+6. **Schneiden** (Wiedergabespur, Multicam, Werkzeug Schneiden, T) – siehe unten.
 7. **Ausgabe:** Datei › Als Kdenlive exportieren bzw. Rendern.
 
 Im **Protokoll** (Reiter neben dem Korb, auch `<Projekt>.cache/protokoll.txt`)
@@ -95,7 +95,7 @@ Tastenkürzel gehen weiter, und Doppelklick oder Esc führt zurück.
 
 * *Multicam:* Lied abspielen und live Kameras drücken (1 … 9 oder Klick ins
   Mosaik). Jeder Wechsel setzt einen Schnitt und legt die Kamera hoch.
-* *Klassisch:* beim Sichten Schnitte setzen (Strg halten + Klick oder C), dann
+* *Klassisch:* beim Sichten Schnitte setzen (C am Abspielkopf oder Werkzeug Schneiden), dann
   die guten Clips per Ziehen/Doppelklick in die Wiedergabespur legen.
 
 Danach mit **T** (Schnitte bearbeiten) jeden Schnitt bildgenau nachziehen.
@@ -114,11 +114,15 @@ Kürzeln erzeugt). Das Wichtigste:
 | Strg+1 … 9 / Strg+0, Enter | ganzer Abschnitt: Kamera n / schwarz, gewählte Spur |
 | Clip in die Wiedergabespur ziehen / doppelklicken | hoch; der alte geht nach Hause (heraus = schwarz) |
 | Klick/Ziehen im Zeitlineal | Abspielkopf setzen (nur dort) – ein Klick in eine Spur ändert weder Abspielkopf noch gezeigte Spur; die gestrichelte Mauslinie zeigt die Stelle unter der Maus |
-| **Strg halten** + Klick, C | Schnitt am Abspielkopf (auch beim Abspielen) |
-| **Strg+Alt halten** | eigene Schnittmarke folgt der Maus (Mausrad 1 Bild); Klick/C schneidet dort |
+| **Werkzeuge** über der Zeitleiste | ↖ Auswahl (Esc) · ⬚ Lasso (R) · ✥ Schieben (A) · ✂ Schneiden (B) · ⇤⇥ Schnitte bearbeiten (T) · 🔍 Lupe (Z) |
+| **Strg halten** + Ziehen | Hand: Zeitleiste verschieben (in jedem Werkzeug) |
+| C | Schnitt am Abspielkopf (auch beim Abspielen) |
+| Schneiden (B) | Klick schneidet an der Mauslinie, Mausrad/←/→ = 1 Bild |
+| Lupe (Z) | Klick = näher, Rechtsklick/Umschalt+Klick = weiter weg (an der Klickstelle), Ziehen = Bereich zeigen |
+| Lasso (R) | Rechteck ziehen markiert Clips (Umschalt: dazu), Klick = nur dieser Clip; markierte ziehen, ←/→, Entf |
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |
 | **T** | Schnitte bearbeiten (Anfasser, ←/→, Leertaste = Schnitt ansehen) |
-| **A** | Material ausrichten: nur in diesem Modus lassen sich Clips bewegen (ziehen, ←/→, Ränder), Entf = zurück in den Korb, Rechtsklick: neu einmessen, teilen, … |
+| **A** | Werkzeug Schieben (Material ausrichten): nur hier und im Lasso lassen sich Clips bewegen (ziehen, ←/→, Ränder), Entf = zurück in den Korb, Rechtsklick: neu einmessen, teilen, … |
 | Clip-Rand ziehen (Doppelpfeil) | beim Ausrichten: Clip kürzen/verlängern – das Bild bleibt synchron, nicht über Dateiende oder Nachbarn |
 | S | beim Ausrichten: gewählten Clip am Abspielkopf teilen |
 | Umschalt+Ziehen / Umschalt+Klick in den Spuren | beim Ausrichten: mehrere Clips markieren (Rechteck bzw. dazu/heraus) – gemeinsam ziehen oder ←/→, Entf, Umschalt+Entf; Esc hebt auf |
@@ -138,9 +142,9 @@ Kürzeln erzeugt). Das Wichtigste:
 Ein farbiges Band über der Zeitleiste zeigt, welcher Modus gerade gilt.
 Gespeichert wird automatisch.
 
-Hinweis Cinnamon/GNOME: Strg+Alt+←/→ wechselt dort die Arbeitsfläche. Die
-Schnittmarke wird deshalb mit Maus und Mausrad bewegt; statt Strg+Alt+Klick
-geht immer auch C.
+Hinweis Cinnamon/GNOME: Alt+Klick bzw. Alt+Ziehen gehört dort dem
+Fenstermanager (Fenster verschieben). Die Lupe zoomt deshalb auch mit
+Rechtsklick oder Umschalt+Klick heraus.
 
 ## Architektur
 

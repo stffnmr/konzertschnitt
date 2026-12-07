@@ -8,8 +8,9 @@
   Schnitt („Aus“), rechts das erste danach („Ein“).
 * Schnittvorschau (V): Zeitleiste und Wiedergabe in der Zeit des fertigen
   Videos, Auslassungen zusammengeschoben.
-* Schnittmodus solange Strg gedrückt ist; mit Alt dazu eine eigene
-  Schnittmarke, die der Maus bildgenau folgt.
+* Werkzeuge der Zeitleiste als Knöpfe darüber: Auswahl, Lasso, Schieben
+  (Material ausrichten), Schneiden (an der Mauslinie), Schnitte bearbeiten,
+  Lupe. Strg gehalten = Hand: Ziehen verschiebt die Zeitleiste.
 * Materialkorb (links): Import legt nur in den Korb. „Passend einfügen“
   macht Vorschläge, die erst auf Bestätigung platziert werden. Clips
   verschieben geht nur im Modus „Material ausrichten“.
@@ -60,9 +61,9 @@ class Hauptfenster(QMainWindow):
         self.quelle_an = False         # zweiter Player (Aus) – nur beim Schnitte-Bearbeiten
         self._video_voll = None        # Video-Vollbild: was vorher sichtbar war
         self.trimmen = False           # Schnitte bearbeiten
-        self.schneidemodus = False     # Strg gedrückt
-        self.schnittmarke = None       # Strg+Alt: Master-Frame der Schnittmarke
-        self._tasten = set()           # gerade gedrückte Strg/Alt
+        self.werkzeug = "auswahl"      # auswahl | lasso | schieben | schnitt | trimmen | lupe
+        self.schnittmarke = None       # Werkzeug Schnitt: Master-Frame unter der Maus
+        self._tasten = set()           # gerade gedrückte Strg/Umschalt/Alt
         self._halt_bei = None          # „Schnitt ansehen“: hier anhalten (Master-Frame)
         self._zoom_vorher = None
         self._edl = None               # behaltene Bereiche, die die Player gerade als EDL spielen
@@ -248,10 +249,12 @@ class Hauptfenster(QMainWindow):
     def _modus_anzeigen(self):
         """Farbiges Band über der Zeitleiste: welcher Modus gilt, was tun die Tasten, wie raus."""
         teile = []
-        if self.schneidemodus:
-            teile.append(("#c03030", "SCHNITTMODUS – Klick oder C = Schnitt am Abspielkopf"
-                          + (" · SCHNITTMARKE: Klick/C schneidet an der Marke" if self.schnittmarke is not None
-                             else " · Alt dazu: eigene Schnittmarke")))
+        if self.werkzeug == "schnitt":
+            teile.append(("#c03030", "SCHNEIDEN – Klick schneidet an der Mauslinie (Mausrad/←/→ = 1 Bild, C = an der "
+                          "Marke) · Strg+Ziehen verschiebt · Esc beendet"))
+        if self.werkzeug == "lupe":
+            teile.append(("#5a5aa0", "LUPE – Klick = näher, Rechtsklick oder Umschalt+Klick = weiter weg, Ziehen = "
+                          "genau diesen Bereich zeigen · Esc beendet"))
         if self.trimmen:
             teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Anfasser ziehen, ←/→ verschiebt den gewählten Schnitt, "
                           "↑/↓ anderer Schnitt, Leertaste = ansehen · Esc beendet"))
@@ -262,9 +265,12 @@ class Hauptfenster(QMainWindow):
                           f"{len(st['aus'])} verworfen · "
                           + (f"jetzt: {self._teil_name(aktuell)} – ansehen, dann ✓ Strg+Enter / ✗ verwerfen / N"
                              if aktuell is not None else "suche den nächsten …") + " · Esc beendet"))
-        if self.ausrichten:
-            teile.append(("#c06010", "MATERIAL AUSRICHTEN – Clips ziehen, ←/→, Ränder ziehen · Rechtsklick: neu "
-                          "einmessen, teilen, … · Entf = zurück in den Korb · Esc beendet"))
+        if self.werkzeug == "lasso":
+            teile.append(("#c06010", "LASSO – Rechteck ziehen markiert Clips (Umschalt: dazu), markierte ziehen "
+                          "oder ←/→ · Entf = zurück in den Korb · Esc beendet"))
+        elif self.ausrichten:
+            teile.append(("#c06010", "SCHIEBEN (Material ausrichten) – Clips ziehen, ←/→, Ränder ziehen · "
+                          "Rechtsklick: neu einmessen, teilen, … · Entf = zurück in den Korb · Esc beendet"))
         if self.vorschau:
             teile.append(("#2f7a3a", "SCHNITTVORSCHAU – Zeitleiste in Videozeit, Auslassungen zusammengeschoben · V beendet"))
         if not teile:
@@ -306,8 +312,9 @@ class Hauptfenster(QMainWindow):
 
         self.a_rueck = a("&Rückgängig", self.rueckgaengig, "Ctrl+Z")
         self.a_vor = a("&Wiederholen", self.wiederholen, ["Ctrl+Shift+Z", "Ctrl+Y"])
-        self.a_schnitt = a("&Schnitt hier", self.schnitt_setzen, ["C", "Ctrl+C", "Ctrl+Alt+C"],
-                           "Schnitt durch alle Spuren am Abspielkopf (mit Strg+Alt: an der Schnittmarke)")
+        self.a_schnitt = a("&Schnitt am Abspielkopf", self.schnitt_setzen, ["C", "Ctrl+C"],
+                           "Schnitt durch alle Spuren am Abspielkopf (auch beim Abspielen; "
+                           "beim Werkzeug Schnitt an der Marke)")
         self.a_schnitt_weg = a("Schnitt &entfernen", self.schnitt_entfernen, ["Del", "Backspace"],
                                "Gewählten Schnitt bzw. Schnitt am Beginn des aktuellen Abschnitts entfernen")
         self.a_hoch = a("&Gewählte Spur in die Wiedergabe", self._gewaehlte_hoch, ["Return", "Enter"],
@@ -325,9 +332,21 @@ class Hauptfenster(QMainWindow):
         self.a_anfang = a("Videoan&fang hier", lambda: self._grenze("anfang"), ["Shift+Home", "["])
         self.a_endeh = a("Videoe&nde hier", lambda: self._grenze("ende"), ["Shift+End", "]"])
         self.a_einst = a("Projekt&einstellungen …", self.einstellungen_dialog)
-        self.a_trim = a("Schnitte &bearbeiten", lambda an: self.trimmen_setzen(an), "T",
-                        "Schnitte bildgenau verschieben: Anfasser ziehen oder ←/→")
-        self.a_trim.setCheckable(True)
+        self.a_trim = a("Werkzeug: Schnitte &bearbeiten", lambda an: self.werkzeug_setzen("trimmen" if an else None),
+                        "T", "Schnitte bildgenau verschieben: Anfasser ziehen oder ←/→ (Monitor: Aus | Ein)")
+        self.a_w_auswahl = a("Werkzeug: A&uswahl", lambda: self.werkzeug_setzen("auswahl"),
+                             tip="Standard: Abspielkopf im Lineal, Clips hoch/nach Hause ziehen, Umschalt+Ziehen "
+                                 "= Zeitbereich (auch Esc)")
+        self.a_w_lasso = a("Werkzeug: &Lasso", lambda an: self.werkzeug_setzen("lasso" if an else None), "R",
+                           "Rechteck ziehen markiert Clips (Umschalt: dazu) – dann gemeinsam ziehen, ←/→, Entf")
+        self.a_w_schnitt = a("Werkzeug: Sch&neiden", lambda an: self.werkzeug_setzen("schnitt" if an else None), "B",
+                             "Klick schneidet an der Mauslinie (bildgenau, Mausrad = 1 Bild)")
+        self.a_w_lupe = a("Werkzeug: Lu&pe", lambda an: self.werkzeug_setzen("lupe" if an else None), "Z",
+                          "Klick = näher, Rechtsklick/Umschalt+Klick = weiter weg (an der Klickstelle), "
+                          "Ziehen = Bereich zeigen")
+        for x in (self.a_trim, self.a_w_auswahl, self.a_w_lasso, self.a_w_schnitt, self.a_w_lupe):
+            x.setCheckable(True)
+        self.a_w_auswahl.setChecked(True)
         a("Zurück / Modus beenden", self.esc, "Esc")
 
         fps = lambda: int(self._fps())                                  # noqa: E731
@@ -390,7 +409,8 @@ class Hauptfenster(QMainWindow):
                                     "Beim gewählten Vorschlag die nächstbeste Stelle zeigen")
         self.a_vorschlag_weg = a("Vorschlag &verwerfen", self.vorschlag_verwerfen,
                                  tip="Gewählte (sonst alle) Vorschläge verwerfen")
-        self.a_ausrichten = a("Material &ausrichten", lambda an: self.ausrichten_setzen(an), "A",
+        self.a_ausrichten = a("Werkzeug: Schieben (Material &ausrichten)",
+                              lambda an: self.werkzeug_setzen("schieben" if an else None), "A",
                               "Modus: Clips verschieben, kürzen, teilen, neu einmessen, aus dem Korb ablegen – nur in diesem Modus")
         self.a_ausrichten.setCheckable(True)
         self.a_analysieren = a("Material a&nalysieren …", self.material_analysieren,
@@ -428,12 +448,13 @@ class Hauptfenster(QMainWindow):
                   self.a_render, self.a_vorschau, self.a_lieder, None, self.a_einst, None, self.a_ende):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Bearbeiten")
-        for x in (self.a_rueck, self.a_vor, None, self.a_schnitt, self.a_schnitt_weg, self.a_trim, None,
+        for x in (self.a_rueck, self.a_vor, None, self.a_w_auswahl, self.a_w_lasso, self.a_ausrichten,
+                  self.a_w_schnitt, self.a_trim, self.a_w_lupe, None, self.a_schnitt, self.a_schnitt_weg, None,
                   self.a_hoch, self.a_leer, None, self.a_rein, self.a_raus, self.a_auslassen, self.a_auslassen_s,
                   self.a_wieder, None, self.a_marker, self.a_anfang, self.a_endeh):
             m.addSeparator() if x is None else m.addAction(x)
         m = mb.addMenu("&Material")
-        for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_schrittweise, self.a_alles_auto, None, self.a_ausrichten,
+        for x in (self.a_import, self.a_analysieren, None, self.a_passend, self.a_schrittweise, self.a_alles_auto, None,
                   self.a_zurueck_korb,
                   self.a_clip_einmessen, self.a_clip_teilen, self.a_clip_entfernen, self.a_clip_ersetzen):
             m.addSeparator() if x is None else m.addAction(x)
@@ -460,7 +481,7 @@ class Hauptfenster(QMainWindow):
             akt.setIconText(kurz)
         self.leiste = self.addToolBar("Projekt")
         self.leiste.setObjectName("projekt")
-        for x in (self.a_oeffnen, self.a_import, None, self.a_rueck, self.a_vor, None, self.a_ausrichten, None,
+        for x in (self.a_oeffnen, self.a_import, None, self.a_rueck, self.a_vor, None,
                   self.a_kdenlive, self.a_render):
             self.leiste.addSeparator() if x is None else self.leiste.addAction(x)
         self.kamera_leiste = self.addToolBar("Kameras")
@@ -522,7 +543,7 @@ class Hauptfenster(QMainWindow):
         self._titel()
         self.vorschlaege = {}
         self._vorschlaege_abgleichen()          # vorläufig abgelegte Vorschläge aus der Projektdatei
-        self.ausrichten_setzen(False)
+        self.werkzeug_setzen("auswahl")
         self._geister()
         self.korb.aktualisieren()
         self.protokoll(f"Projekt geöffnet: {p.pfad.name}")
@@ -1639,12 +1660,14 @@ class Hauptfenster(QMainWindow):
     # ================= Material ausrichten =================
 
     def ausrichten_setzen(self, an):
+        """Werkzeug Schieben (Material ausrichten) an bzw. zurück zur Auswahl."""
+        if bool(an) != (self.werkzeug in ("schieben", "lasso")):
+            self.werkzeug_setzen("schieben" if an else "auswahl")
+
+    def _ausrichten(self, an):
         an = bool(an and self.p)
-        self.a_ausrichten.setChecked(an)
         if an == self.ausrichten:
             return
-        if an and self.trimmen:
-            self.trimmen_setzen(False)
         self.ausrichten = an
         z = self.zeitleiste
         z.ausrichten = an
@@ -2251,8 +2274,8 @@ class Hauptfenster(QMainWindow):
             self._tempo(1.0)
             self._anhalten()
             return
-        if self.schnittmarke is not None:
-            return
+        if self.schnittmarke is not None:            # Werkzeug Schnitt: der Monitor zeigt die Marke
+            self.programm.springen(self._ziel(self.zeitleiste.position))
         s = self._aktiver()
         if s is not None:
             # Schnitt ansehen: 2 s davor bis 2 s danach, dann zurück auf den Schnitt
@@ -2431,12 +2454,11 @@ class Hauptfenster(QMainWindow):
         a = self.p.master_zu_ausgabe(frame)
         return "– (ausgelassen)" if a is None else zeitcode(a, self._fps())
 
-    # ================= Schnittmodus (Strg) und Schnittmarke (Strg+Alt) =================
+    # ================= Tasten (Strg = Hand) und Schnittmarke (Werkzeug Schnitt) =================
 
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if t in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in (Qt.Key_Control, Qt.Key_Alt) \
-                and not ev.isAutoRepeat():
+        if t in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in TASTEN_MOD and not ev.isAutoRepeat():
             if t == QEvent.KeyPress:
                 self._tasten.add(ev.key())
             else:
@@ -2444,17 +2466,11 @@ class Hauptfenster(QMainWindow):
             self._modus_tasten()
         elif t == QEvent.WindowActivate and obj is self:
             m = QApplication.queryKeyboardModifiers()
-            self._tasten = {k for k, mod in ((Qt.Key_Control, Qt.ControlModifier), (Qt.Key_Alt, Qt.AltModifier))
-                            if m & mod}
+            self._tasten = {k for k, mod in TASTEN_MOD.items() if m & mod}
             self._modus_tasten()
         elif t == QEvent.WindowDeactivate and obj is self:
             self._tasten.clear()
             self._modus_tasten()
-        elif t == QEvent.KeyPress and Qt.Key_Control in self._tasten and \
-                ev.key() not in (Qt.Key_Control, Qt.Key_Alt):
-            self._strg_kombi = True                   # Strg + andere Taste = Kürzel, kein Schnittmodus
-            if self._wiedergabe_taste(ev):
-                return True
         elif t == QEvent.KeyPress and self._wiedergabe_taste(ev):
             return True
         elif t == QEvent.ShortcutOverride and QApplication.focusWidget() is self.korb.baum and \
@@ -2495,36 +2511,10 @@ class Hauptfenster(QMainWindow):
         return True
 
     def _modus_tasten(self):
+        """Strg gehalten = Hand (Zeitleiste ziehen); Umschalt/Alt ändern die Lupe."""
         aktiv = self.p is not None and QApplication.activeWindow() is self
-        strg = aktiv and Qt.Key_Control in self._tasten
-        alt = strg and Qt.Key_Alt in self._tasten
-        if strg and not self.schneidemodus:
-            # erst nach 150 ms allein gehaltener Strg-Taste – Strg+Z, Strg+1 … sollen nichts aufblitzen lassen
-            self._strg_kombi = False
-            QTimer.singleShot(150, self._strg_pruefen)
-            return
-        self.schneidemodus_setzen(strg, alt)
-
-    def _strg_pruefen(self):
-        aktiv = self.p is not None and QApplication.activeWindow() is self
-        if aktiv and Qt.Key_Control in self._tasten and not getattr(self, "_strg_kombi", False):
-            self.schneidemodus_setzen(True, Qt.Key_Alt in self._tasten)
-
-    def schneidemodus_setzen(self, an, marke=False):
-        marke = bool(an and marke)
-        if an == self.schneidemodus and marke == (self.schnittmarke is not None):
-            return
-        self.schneidemodus = an
-        if marke and self.schnittmarke is None:
-            for pl in self._player():
-                pl.pause()
-            self._halt_bei = None
-            self.schnittmarke = self.zeitleiste.position
-        elif not marke and self.schnittmarke is not None:
-            self.schnittmarke = None
-            self.springen(self.zeitleiste.position)          # Monitore zurück auf den Abspielkopf
-        self.zeitleiste.schneidemodus_setzen(an, self.schnittmarke)
-        self._modus_anzeigen()
+        self.zeitleiste.strg_setzen(aktiv and Qt.Key_Control in self._tasten)
+        self.zeitleiste.maus_aktualisieren()
 
     def _marke_bewegen(self, frame):
         if self.schnittmarke is None or not self.p:
@@ -2536,14 +2526,16 @@ class Hauptfenster(QMainWindow):
         self.zeitleiste.schnittmarke = frame
         self.zeitleiste.zeigen(frame)
         self.zeitleiste.update()
+        if self.programm.spielt:
+            return                                   # beim Abspielen zeigt die Marke nur, wo ein Klick schneidet
         for pl in self._player():
             if pl is self.programm or self.quelle_an:
                 pl.springen(self._ziel(frame))
         self._ansicht(frame)
 
     def schnitt_setzen(self):
-        """C / Klick im Schnittmodus: Schnitt durch alle Spuren am Abspielkopf
-        (läuft das Video, an der laufenden Stelle) oder an der Schnittmarke."""
+        """C: Schnitt durch alle Spuren am Abspielkopf (läuft das Video, an der
+        laufenden Stelle); beim Werkzeug Schneiden (Klick) an der Marke."""
         if not self.p:
             return
         f = self.schnittmarke if self.schnittmarke is not None else self._jetzt()
@@ -2574,20 +2566,47 @@ class Hauptfenster(QMainWindow):
             z.update()
         elif self.ausrichten and z.markierte():
             z.clips_abwaehlen()
-        elif self.trimmen:
-            self.trimmen_setzen(False)
-        elif self.ausrichten:
-            self.ausrichten_setzen(False)
+        elif self.werkzeug != "auswahl":
+            self.werkzeug_setzen("auswahl")
         elif self.vorschau:
             self.vorschau_setzen(False)
 
     def trimmen_setzen(self, an):
+        """Werkzeug Schnitte bearbeiten an bzw. zurück zur Auswahl."""
+        if bool(an) != (self.werkzeug == "trimmen"):
+            self.werkzeug_setzen("trimmen" if an else "auswahl")
+
+    def werkzeug_setzen(self, werkzeug):
+        """Werkzeug der Zeitleiste wählen (Knöpfe über der Zeitleiste, Tasten).
+        None = das gerade aktive Werkzeug abwählen → Auswahl."""
+        w = werkzeug or "auswahl"
+        if not self.p:
+            w = "auswahl"
+        self.werkzeug = w
+        if w != "trimmen":
+            self._trimmen(False)
+        if w not in ("schieben", "lasso"):
+            self._ausrichten(False)
+        self._ausrichten(w in ("schieben", "lasso"))
+        self._trimmen(w == "trimmen")
+        if w == "schnitt" and self.schnittmarke is None:
+            for pl in self._player():
+                pl.pause()
+            self._halt_bei = None
+            self.schnittmarke = self.zeitleiste.position
+        elif w != "schnitt" and self.schnittmarke is not None:
+            self.schnittmarke = None
+            self.springen(self.zeitleiste.position)   # Monitor zurück auf den Abspielkopf
+        self.zeitleiste.werkzeug_setzen(w, self.schnittmarke)
+        for name, akt in (("auswahl", self.a_w_auswahl), ("lasso", self.a_w_lasso), ("schieben", self.a_ausrichten),
+                          ("schnitt", self.a_w_schnitt), ("trimmen", self.a_trim), ("lupe", self.a_w_lupe)):
+            akt.setChecked(name == w)
+        self._modus_anzeigen()
+
+    def _trimmen(self, an):
         an = bool(an and self.p)
-        self.a_trim.setChecked(an)
         if an == self.trimmen:
             return
-        if an and self.ausrichten:              # Schnitte bearbeiten und Ausrichten schließen sich aus
-            self.ausrichten_setzen(False)
         self._anhalten()
         z = self.zeitleiste
         self.trimmen = z.trimmen = an
@@ -2600,7 +2619,7 @@ class Hauptfenster(QMainWindow):
             if s:
                 self._schnitt_waehlen(s)
             else:
-                self.statusBar().showMessage("Noch keine Schnitte – mit C oder Strg+Klick setzen", 4000)
+                self.statusBar().showMessage("Noch keine Schnitte – mit C oder dem Werkzeug Schneiden (B) setzen", 4000)
         else:
             z.aktiver_schnitt = None
             if self._zoom_vorher:
@@ -3012,6 +3031,9 @@ class Hauptfenster(QMainWindow):
         super().closeEvent(e)
 
 
+TASTEN_MOD = {Qt.Key_Control: Qt.ControlModifier, Qt.Key_Shift: Qt.ShiftModifier, Qt.Key_Alt: Qt.AltModifier}
+
+
 HILFE_HTML = """<h2>Konzertschnitt</h2>
 <p><b>Grundsätze:</b> Nichts passiert still automatisch – Vorschläge werden bestätigt, jede Aktion steht im
 Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutscht nur im Modus
@@ -3021,18 +3043,25 @@ Protokoll, Strg+Z macht alles rückgängig. Was einmal synchron liegt, verrutsch
 <tr><td>Klick/Ziehen im Zeitlineal</td><td>Abspielkopf (nur dort)</td></tr>
 <tr><td>Klick in eine Spur</td><td>Abspielkopf und gezeigte Spur bleiben</td></tr>
 <tr><td>Mauslinie (gestrichelt)</td><td>zeigt bildgenau die Stelle unter der Maus, Zeit oben im Lineal</td></tr>
-<tr><td>Strg+Klick in die Zeitleiste</td><td>Schnitt am Abspielkopf (auch beim Abspielen)</td></tr>
-<tr><td>Strg+Alt halten</td><td>eigene Schnittmarke folgt der Maus, Mausrad = 1 Bild, Klick schneidet dort</td></tr>
+<tr><td>Strg halten + Ziehen</td><td>Hand: Zeitleiste nach links/rechts verschieben (in jedem Werkzeug)</td></tr>
+<tr><td>Werkzeuge (Knöpfe über der Zeitleiste)</td><td>↖ Auswahl (Esc) · ⬚ Lasso (R) · ✥ Schieben (A) ·
+✂ Schneiden (B) · ⇤⇥ Schnitte bearbeiten (T) · 🔍 Lupe (Z)</td></tr>
+<tr><td>Schneiden (B)</td><td>Klick schneidet an der Mauslinie, Mausrad/←/→ = 1 Bild; C schneidet immer am
+Abspielkopf (auch beim Abspielen)</td></tr>
+<tr><td>Lupe (Z)</td><td>Klick = näher, Rechtsklick/Umschalt+Klick = weiter weg (an der Klickstelle),
+Ziehen = genau diesen Bereich zeigen</td></tr>
+<tr><td>Lasso (R)</td><td>Rechteck ziehen markiert Clips (Umschalt: dazu), Klick = nur dieser Clip;
+markierte ziehen oder ←/→</td></tr>
 <tr><td>Clip in die Wiedergabespur ziehen / doppelklicken</td><td>kommt hoch, der alte geht nach Hause</td></tr>
 <tr><td>Clip aus der Wiedergabespur ziehen / doppelklicken</td><td>nach Hause (schwarz)</td></tr>
 <tr><td>Klick auf einen Spurkopf (auch Wiedergabe)</td><td>der Monitor zeigt diese Spur (schaltet vom Mosaik auf Spur); Tab = Spur ↔ Mosaik</td></tr>
 <tr><td>Doppelklick ins Video</td><td>Video im Vollbild (Tastenkürzel gehen weiter); Doppelklick oder Esc zurück</td></tr>
 <tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
 <tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>
-<tr><td>Material ausrichten (A)</td><td>Clips ziehen, Ränder ziehen, aus dem Korb ablegen; Rechtsklick: neu einmessen, teilen …</td></tr>
+<tr><td>Schieben = Material ausrichten (A)</td><td>Clips ziehen, Ränder ziehen, aus dem Korb ablegen; Rechtsklick: neu einmessen, teilen …</td></tr>
 <tr><td>Rechtsklick</td><td>Kontextmenü (Auslassung, Schwarzblende, Lied-Marker umbenennen/verschieben/löschen)</td></tr>
 <tr><td>Doppelklick auf Lied-Marker</td><td>umbenennen</td></tr>
-<tr><td>Mausrad / Strg+Mausrad / mittlere Taste ziehen</td><td>verschieben / Zoom / verschieben</td></tr>
+<tr><td>Mausrad / Strg+Mausrad / Strg+Ziehen, mittlere Taste</td><td>verschieben / Zoom / verschieben</td></tr>
 <tr><td>Korb: Doppelklick oder Enter</td><td>zum Clip bzw. Vorschlag springen; F2 umbenennen</td></tr>
 <tr><td>Vorschlag in der Spur: ✓ → ✗</td><td>bestätigen, nächster Treffer, zurück in den Korb</td></tr>
 </table>

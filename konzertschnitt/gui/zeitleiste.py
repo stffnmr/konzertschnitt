@@ -12,8 +12,11 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
   bisherige Clip dort geht in seine eigene Spur zurück („nach Hause“)
 * Clip aus der Wiedergabespur herausziehen oder doppelklicken → nach Hause
 * Klick auf einen Spurkopf (auch Wiedergabe) → der Monitor zeigt diese Spur
-* Schnittmodus (Strg gedrückt, Mauszeiger „|“): Klick setzt einen Schnitt
-* Schnittmarke (Strg+Alt): folgt der Maus bildgenau, Mausrad = 1 Bild
+* Werkzeuge (Knöpfe über der Zeitleiste): Auswahl, Lasso (Rechteck markiert
+  Clips), Schieben (= Material ausrichten), Schnitt (Klick schneidet an der
+  Mauslinie, Mausrad = 1 Bild), Schnitte bearbeiten, Lupe (Klick näher,
+  Rechts-/Umschalt-/Alt-Klick weiter weg, Ziehen = genau diesen Bereich)
+* Strg gehalten: Hand – Ziehen verschiebt die Zeitleiste (in jedem Werkzeug)
 * Schnitte bearbeiten: Anfasser über der Wiedergabespur ziehen
 * Material ausrichten (eigener Modus): nur in diesem Modus lassen sich Clips
   verschieben – dann in allen Spuren, nie über einen Nachbarn,
@@ -29,7 +32,7 @@ Spur zwischen zwei Schnitten; Schnitte gehen immer durch alle Spuren.
 * Mauslinie: eine feine Linie folgt der Maus bildgenau, Zeit oben im Lineal.
 * Umschalt+Ziehen (außer in den Spuren beim Ausrichten) → Zeitbereich markieren
   (für Auslassen: X bzw. Umschalt+X)
-* Mausrad → verschieben, Strg+Mausrad → zoomen, mittlere Maustaste ziehen → verschieben
+* Mausrad → verschieben, Strg+Mausrad → zoomen, Strg+Ziehen oder mittlere Maustaste → verschieben
 * Auge/Lautsprecher im Spurkopf → Spur unsichtbar/stumm
 """
 
@@ -39,7 +42,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QInputDialog, QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QToolTip, QWidget
 
 MIME = "application/x-konzertschnitt-teil"     # Ziehen aus dem Korb
 
@@ -179,8 +182,9 @@ class Zeitleiste(QWidget):
         self.auswahl = None       # (von, bis) in Master-Frames
         self.gewaehlt = 0         # gewählte Kameraspur (Monitor zeigt sie)
         self.wiedergabe_gewaehlt = True   # statt einer Kamera ist die Wiedergabespur gewählt
-        self.schneidemodus = False
-        self.schnittmarke = None  # Master-Frame oder None
+        self.werkzeug = "auswahl"  # auswahl | lasso | schieben | schnitt | trimmen | lupe
+        self.strg = False         # Strg gehalten: Hand – Zeitleiste ziehen
+        self.schnittmarke = None  # Werkzeug Schnitt: Master-Frame unter der Maus
         self.trimmen = False      # Schnitte bearbeiten: Anfasser zeigen
         self.aktiver_schnitt = None
         self.ausrichten = False   # Material ausrichten
@@ -252,11 +256,24 @@ class Zeitleiste(QWidget):
         if x < KOPF + 20 or x > self.width() - 20:
             self._links_setzen(self.achse.zu_achse(frame) - 0.5 * self.sichtbar)
 
-    def schneidemodus_setzen(self, an, marke=None):
-        self.schneidemodus = an
-        self.schnittmarke = marke if an else None
-        self._cursor(None)
+    def werkzeug_setzen(self, werkzeug, marke=None):
+        self.werkzeug = werkzeug
+        self.schnittmarke = marke if werkzeug == "schnitt" else None
+        if self._ziehen and self._ziehen[0] in ("lupe", "rahmen"):
+            self._ziehen = None
+        self.maus_aktualisieren()
         self.update()
+
+    def strg_setzen(self, an):
+        """Strg gehalten: Hand – Ziehen verschiebt die Zeitleiste (in jedem Werkzeug)."""
+        if an != self.strg:
+            self.strg = an
+            self.maus_aktualisieren()
+
+    def maus_aktualisieren(self):
+        """Mauszeiger neu bestimmen (z. B. nach Strg/Umschalt/Alt ohne Mausbewegung)."""
+        pos = self.mapFromGlobal(QCursor.pos())
+        self._cursor(QPointF(pos) if self.rect().contains(pos) else None)
 
     # ---------- Koordinaten ----------
 
@@ -553,9 +570,10 @@ class Zeitleiste(QWidget):
 
         # Spurköpfe
         g.fillRect(0, 0, KOPF, unten, QColor("#303030"))
-        g.setPen(QColor("#ff8080" if self.schneidemodus else "#9fd09f" if vorschau else "#ccc"))
+        schneiden = self.werkzeug == "schnitt"
+        g.setPen(QColor("#ff8080" if schneiden else "#9fd09f" if vorschau else "#ccc"))
         g.drawText(QRectF(6, 0, KOPF - 8, LINEAL), Qt.AlignVCenter,
-                   "✂ Schnittmodus" if self.schneidemodus else "Videozeit" if vorschau else "Konzertzeit")
+                   "✂ Schneiden" if schneiden else "Videozeit" if vorschau else "Konzertzeit")
         if self.trimmen:
             g.setPen(QColor("#ffd200"))
             g.drawText(QRectF(12, LINEAL, KOPF - 14, GRIFF), Qt.AlignVCenter, "Schnitte bearbeiten")
@@ -613,8 +631,14 @@ class Zeitleiste(QWidget):
             g.drawText(QRectF(x + 4, LINEAL - 13, 72, 12), Qt.AlignVCenter, text)
             g.setFont(QFont("DejaVu Sans", 9))
 
+        if self._ziehen and self._ziehen[0] == "lupe" and abs(self._ziehen[2] - self._ziehen[1]) > 6:
+            _, x0, x1, _ = self._ziehen
+            g.fillRect(QRectF(min(x0, x1), LINEAL, abs(x1 - x0), unten - LINEAL), QColor(90, 150, 255, 50))
+            g.setPen(QPen(QColor("#9fc8ff"), 1, Qt.DashLine))
+            g.drawLine(QPointF(x0, LINEAL), QPointF(x0, unten))
+            g.drawLine(QPointF(x1, LINEAL), QPointF(x1, unten))
         if self._ziehen and self._ziehen[0] == "rahmen":
-            _, x0, y0, x1, y1 = self._ziehen
+            _, x0, y0, x1, y1 = self._ziehen[:5]
             g.setPen(QPen(QColor("#9fc8ff"), 1, Qt.DashLine))
             g.setBrush(QColor(90, 150, 255, 40))
             g.drawRect(QRectF(min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
@@ -890,13 +914,24 @@ class Zeitleiste(QWidget):
         return beste[1] if beste else None
 
     def _cursor(self, pos):
+        if self._ziehen and self._ziehen[0] == "schieben":
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+        if self.strg and not self._ziehen:
+            self.setCursor(Qt.OpenHandCursor)              # Strg: Zeitleiste greifen
+            return
         knopf = self._knopf_bei(pos) if pos is not None and not self._ziehen else None
         self.setToolTip(knopf[4] if knopf else "")
         if knopf:
             self.setCursor(Qt.PointingHandCursor)
             return
-        if self.schneidemodus:
+        inhalt = pos is not None and pos.x() >= KOPF and self._zeile(pos.y())[0] not in ("lineal", "griff")
+        if self.werkzeug == "schnitt" and (inhalt or pos is None):
             self.setCursor(schneide_cursor())
+            return
+        if self.werkzeug == "lupe" and (inhalt or pos is None):
+            m = QApplication.keyboardModifiers()
+            self.setCursor(lupen_cursor(bool(m & (Qt.ShiftModifier | Qt.AltModifier))))
             return
         if self._ziehen and self._ziehen[0] == "clip":
             self.setCursor(Qt.ClosedHandCursor)
@@ -922,7 +957,8 @@ class Zeitleiste(QWidget):
 
     def abbrechen(self):
         """Esc: laufendes Ziehen abbrechen. True, wenn es etwas abzubrechen gab."""
-        if self._ziehen and self._ziehen[0] in ("clipzug", "clip", "auswahl", "trimzug", "gruppenzug", "rahmen"):
+        if self._ziehen and self._ziehen[0] in ("clipzug", "clip", "auswahl", "trimzug", "gruppenzug", "rahmen",
+                                                "lupe", "schieben"):
             if self._ziehen[0] == "auswahl":
                 self.auswahl = None
             self._ziehen = None
@@ -1085,6 +1121,19 @@ class Zeitleiste(QWidget):
             self._kopf_klick(art, i, x, y)
             return
         frame = self._frame(x)
+        if e.button() == Qt.LeftButton and (self.strg or e.modifiers() & Qt.ControlModifier):
+            # Strg: Hand – Zeitleiste nach links/rechts ziehen (in jedem Werkzeug)
+            self._ziehen = ("schieben", x, self.links)
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+        inhalt = art not in ("lineal", "griff")
+        if self.werkzeug == "lupe" and inhalt:
+            if e.button() == Qt.RightButton:
+                self.zoomen(0.5, frame)                      # Rechtsklick: weiter weg
+            elif e.button() == Qt.LeftButton:
+                raus = bool(e.modifiers() & (Qt.ShiftModifier | Qt.AltModifier))
+                self._ziehen = ("lupe", x, x, raus)
+            return
         if e.button() == Qt.LeftButton and (knopf := self._knopf_bei(e.position())) is not None:
             _, teil, akt, moeglich, tipp = knopf
             if moeglich:
@@ -1097,9 +1146,9 @@ class Zeitleiste(QWidget):
             return
         if e.button() != Qt.LeftButton:
             return
-        if self.schneidemodus or e.modifiers() & Qt.ControlModifier:
-            # Strg+Klick schneidet immer – auch wenn das Fenster die Strg-Taste
-            # nicht mitbekommen hat. Der Abspielkopf bleibt, wo er ist.
+        if self.werkzeug == "schnitt" and inhalt:
+            # Schnitt an der Mauslinie (bildgenau); der Abspielkopf bleibt, wo er ist
+            self.schnittmarkeBewegt.emit(max(0, frame))
             self.schnittKlick.emit()
             return
         geist = self._geist_bei(art, i, frame) if art in ("kamera", "master") else None
@@ -1108,14 +1157,18 @@ class Zeitleiste(QWidget):
             self.vorschlagAktion.emit(geist, "waehlen")
             self.update()
             return
-        if self.ausrichten and art in ("kamera", "master") and e.modifiers() & Qt.ShiftModifier:
-            # Auswahlrechteck bzw. (ohne Ziehen) Umschalt+Klick = Clip dazu/heraus
-            self._ziehen = ("rahmen", x, y, x, y)
+        dazu = bool(e.modifiers() & Qt.ShiftModifier)
+        if self.ausrichten and art in ("kamera", "master") and (dazu or (
+                self.werkzeug == "lasso" and not ((t0 := self._clip_bei(art, i, frame)) is not None
+                                                  and self._markiert(t0)))):
+            # Auswahlrechteck (Lasso, beim Schieben mit Umschalt); ohne Ziehen:
+            # Umschalt+Klick = Clip dazu/heraus, Lasso-Klick = nur dieser Clip
+            self._ziehen = ("rahmen", x, y, x, y, dazu)
             self.update()
             return
         if self.ausrichten and art in ("kamera", "master"):
             schluessel = "Master" if art == "master" else self.p.kameras[i].name
-            rand = self._rand_bei(art, i, x) if schluessel in self.entsperrt else None
+            rand = self._rand_bei(art, i, x) if schluessel in self.entsperrt and self.werkzeug != "lasso" else None
             if rand is not None:
                 teil, seite = rand
                 self.gewaehlter_clip = teil
@@ -1138,7 +1191,7 @@ class Zeitleiste(QWidget):
                 self.gewaehlter_clip = teil
                 self.clipGewaehlt.emit(teil)
                 if gruppe and all(self._spur_schluessel(t) in self.entsperrt for t in gruppe):
-                    self._ziehen = ("gruppenzug", gruppe, x, self.p.gruppen_spielraum(gruppe), 0)
+                    self._ziehen = ("gruppenzug", gruppe, x, self.p.gruppen_spielraum(gruppe), 0, teil)
                     self.setCursor(Qt.ClosedHandCursor)
                     self.update()
                     return
@@ -1184,18 +1237,23 @@ class Zeitleiste(QWidget):
             self._links_setzen(links0 - (x - x0) / self.ppf)
             return
         if self._ziehen[0] == "rahmen":
-            _, x0, y0, _, _ = self._ziehen
-            self._ziehen = ("rahmen", x0, y0, x, y)
+            _, x0, y0, _, _, dazu = self._ziehen
+            self._ziehen = ("rahmen", x0, y0, x, y, dazu)
+            self.update()
+            return
+        if self._ziehen[0] == "lupe":
+            _, x0, _, raus = self._ziehen
+            self._ziehen = ("lupe", x0, max(KOPF, x), raus)
             self.update()
             return
         if self._ziehen[0] == "gruppenzug":
-            _, teile, x0, (lo, hi), _ = self._ziehen
+            _, teile, x0, (lo, hi), _, geklickt = self._ziehen
             d = 0 if abs(x - x0) < 4 else int(round((x - x0) / self.ppf))
             if lo is not None:
                 d = max(d, lo)
             if hi is not None:
                 d = min(d, hi)
-            self._ziehen = ("gruppenzug", teile, x0, (lo, hi), d)
+            self._ziehen = ("gruppenzug", teile, x0, (lo, hi), d, geklickt)
             self.update()
             return
         if self._ziehen[0] == "trimzug":
@@ -1267,18 +1325,34 @@ class Zeitleiste(QWidget):
                 self.clipVerschoben.emit(teil, v)
         if z and z[0] == "gruppenzug" and z[4]:
             self.gruppeVerschoben.emit(z[1], z[4])
+        elif z and z[0] == "gruppenzug" and self.werkzeug == "lasso":
+            self.auswahl_clips = [z[5]]              # Lasso: Klick ohne Ziehen = nur dieser Clip
+            self.clipsMarkiert.emit(1)
+        if z and z[0] == "lupe":
+            _, x0, x1, raus = z
+            if abs(x1 - x0) > 6:                    # Bereich gezogen: genau diesen zeigen
+                a0, a1 = sorted((self.links + (x0 - KOPF) / self.ppf, self.links + (x1 - KOPF) / self.ppf))
+                self.ppf = min(PPF_MAX, max(self.ppf_min, (self.width() - KOPF) / max(1.0, a1 - a0)))
+                self._links_setzen(a0)
+            else:                                   # Klick: an der Klickstelle näher bzw. weiter weg
+                self.zoomen(0.5 if raus else 2.0, self._frame(x0))
         if z and z[0] == "rahmen":
-            _, x0, y0, x1, y1 = z
+            _, x0, y0, x1, y1, dazu = z
             if abs(x1 - x0) < 4 and abs(y1 - y0) < 4:
                 art, i = self._zeile(y0)
                 t = self._clip_bei(art, i, self._frame(x0)) if art in ("kamera", "master") else None
-                if t is not None:                   # Umschalt+Klick: dazu bzw. heraus
-                    alt = self.markierte()
+                alt = self.markierte()
+                if not dazu:                        # Lasso-Klick: nur dieser Clip (bzw. keiner)
+                    self.auswahl_clips = [t] if t is not None else []
+                    self.gewaehlter_clip = t
+                    if t is not None:
+                        self.clipGewaehlt.emit(t)
+                elif t is not None:                 # Umschalt+Klick: dazu bzw. heraus
                     self.auswahl_clips = [x for x in alt if x is not t] if any(x is t for x in alt) else alt + [t]
                     self.gewaehlter_clip = self.auswahl_clips[-1] if self.auswahl_clips else None
             else:
                 neu = self._rahmen_clips(x0, y0, x1, y1)
-                alt = self.markierte()
+                alt = self.markierte() if dazu else []
                 self.auswahl_clips = alt + [t for t in neu if not any(t is x for x in alt)]
                 self.gewaehlter_clip = self.auswahl_clips[-1] if self.auswahl_clips else None
             self.clipsMarkiert.emit(len(self.auswahl_clips))
@@ -1299,7 +1373,8 @@ class Zeitleiste(QWidget):
         self.update()
 
     def mouseDoubleClickEvent(self, e):
-        if not self.p or e.position().x() < KOPF or self.schneidemodus or e.modifiers() & Qt.ControlModifier:
+        if not self.p or e.position().x() < KOPF or self.werkzeug in ("schnitt", "lupe") or self.strg \
+                or e.modifiers() & Qt.ControlModifier:
             return
         art, i = self._zeile(e.position().y())
         frame = self._frame(e.position().x())
@@ -1441,11 +1516,11 @@ class Zeitleiste(QWidget):
         if not self.p:
             return
         d = e.angleDelta().y() or e.angleDelta().x()
-        if self.schnittmarke is not None:
-            # Schnittmarke bildweise (Alt dreht bei Qt die Richtung → x oder y)
-            self.schnittmarkeBewegt.emit(max(0, self.schnittmarke + (1 if d > 0 else -1)))
-        elif e.modifiers() & Qt.ControlModifier:
+        if e.modifiers() & Qt.ControlModifier:
             self.zoomen(1.25 if d > 0 else 0.8, self._frame(e.position().x()))
+        elif self.schnittmarke is not None:
+            # Werkzeug Schnitt: Marke bildweise (Alt dreht bei Qt die Richtung → x oder y)
+            self.schnittmarkeBewegt.emit(max(0, self.schnittmarke + (1 if d > 0 else -1)))
         else:
             self._links_setzen(self.links - d / 120 * 0.1 * self.sichtbar)
 
@@ -1453,8 +1528,31 @@ class Zeitleiste(QWidget):
 _SCHNEIDE_CURSOR = None
 
 
+_LUPEN_CURSOR = {}
+
+
+def lupen_cursor(raus=False):
+    """Lupe mit + (näher) bzw. − (weiter weg)."""
+    if raus not in _LUPEN_CURSOR:
+        bild = QPixmap(32, 32)
+        bild.fill(Qt.transparent)
+        g = QPainter(bild)
+        g.setRenderHint(QPainter.Antialiasing)
+        for farbe, breite in (("#000", 5), ("#fff", 2.5)):
+            g.setPen(QPen(QColor(farbe), breite))
+            g.setBrush(Qt.NoBrush)
+            g.drawEllipse(QRectF(3, 3, 17, 17))
+            g.drawLine(QPointF(18, 18), QPointF(28, 28))
+            g.drawLine(QPointF(7.5, 11.5), QPointF(15.5, 11.5))
+            if not raus:
+                g.drawLine(QPointF(11.5, 7.5), QPointF(11.5, 15.5))
+        g.end()
+        _LUPEN_CURSOR[raus] = QCursor(bild, 11, 11)
+    return _LUPEN_CURSOR[raus]
+
+
 def schneide_cursor():
-    """Senkrechter Strich „|“ mit Kerben – Mauszeiger im Schnittmodus."""
+    """Senkrechter Strich „|“ mit Kerben – Mauszeiger beim Werkzeug Schnitt."""
     global _SCHNEIDE_CURSOR
     if _SCHNEIDE_CURSOR is None:
         bild = QPixmap(32, 32)
