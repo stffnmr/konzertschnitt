@@ -192,9 +192,15 @@ def test_werkzeug_schneiden(fenster):
 def test_schnitte_bearbeiten(fenster):
     f = fenster
     f.springen(980)
-    f.trimmen_setzen(True)
-    assert f.zeitleiste.aktiver_schnitt == 1 and f.zeitleiste.position == 1000
-    assert f.zeitleiste.ppf >= 16
+    ppf = f.zeitleiste.ppf
+    f.trimmen_setzen(True)                            # kein Zoom, nichts automatisch gewählt
+    assert f.zeitleiste.aktiver_schnitt is None and f.zeitleiste.ppf == ppf and f.zeitleiste.position == 980
+    assert not f.quelle_an and "Schnitt anklicken" in f.modusband.text()
+    f._schritt(1, 1)                                  # ohne Wahl: → bewegt nur den Abspielkopf
+    assert f.p.schnitt[1].ab == 1000 and f.zeitleiste.position == 981
+    f.zeitleiste.schnittGewaehlt.emit(1)              # Klick auf den Anfasser
+    assert f.zeitleiste.aktiver_schnitt == 1 and f.zeitleiste.position == 1000 and f.quelle_an
+    assert "SCHNITT GEWÄHLT" in f.modusband.text()
     assert f.programm.pos == 1000 and f.quelle.pos == 999          # Ein / Aus
     a, k = f.quelle.ansichten[-1]
     assert k["titel"] == "Aus · Seite" and f.programm.ansichten[-1][1]["titel"] == "Ein · Hand"
@@ -208,8 +214,12 @@ def test_schnitte_bearbeiten(fenster):
     f.programm.pos = 1060
     f._tick()                                         # über das Ende → anhalten, zurück auf den Schnitt
     assert not f.programm.spielt and f.zeitleiste.position == 1000
+    f.schnitt_entfernen()                             # Entf löscht den gewählten Schnitt, danach ist keiner gewählt
+    assert f.p.schnitt_bei(1000) is None and f.zeitleiste.aktiver_schnitt is None and not f.quelle_an
+    f.rueckgaengig()
+    f.zeitleiste.schnittGewaehlt.emit(1)
     f.trimmen_setzen(False)
-    assert f.zeitleiste.aktiver_schnitt is None and not f.zeitleiste.trimmen
+    assert f.zeitleiste.aktiver_schnitt is None and not f.zeitleiste.trimmen and not f.quelle_an
 
 
 def _maus(widget, art, x, y, knopf=None, mods=None):
@@ -373,16 +383,41 @@ def test_anfasser_ziehen(sichtbar):
     from konzertschnitt.gui import zeitleiste as zl
     f = sichtbar
     f.springen(990)
-    f.trimmen_setzen(True)
     z = f.zeitleiste
+    z.zoom_setzen(4.0, 1000)
+    f.trimmen_setzen(True)
     x = z._x(1000)
     y = zl.LINEAL + zl.GRIFF / 2
-    _maus(z, "druck", x + 3, y)                       # Anfasser ist breit genug zum Treffen
+    _maus(z, "druck", x + 3, y)                       # erster Klick wählt nur – nichts verrutscht
+    _maus(z, "zug", x + 3 + 3 * z.ppf, y)
+    _maus(z, "los", x + 3 + 3 * z.ppf, y)
+    assert z.aktiver_schnitt == 1 and f.p.schnitt[1].ab == 1000 and f.zeitleiste.position == 1000
+    _maus(z, "druck", x + 3, y)                       # gewählter Schnitt: ziehen (bei jedem Zoom)
     _maus(z, "zug", x + 3 + 3 * z.ppf, y)            # drei Bilder nach rechts
     _maus(z, "los", x + 3 + 3 * z.ppf, y)
     assert f.p.schnitt[1].ab == 1003 and f.programm.pos == 1003 and f.quelle.pos == 1002
     f.rueckgaengig()                                  # ein Ziehen = ein Rückgängig-Schritt
     assert f.p.schnitt[1].ab == 1000
+
+
+def test_anfasser_abwaehlen_und_eng(sichtbar):
+    """Klick daneben wählt ab (Modus bleibt); eng liegende Schnitte greifen nur bis zur Mitte."""
+    from konzertschnitt.gui import zeitleiste as zl
+    f = sichtbar
+    z = f.zeitleiste
+    f.trimmen_setzen(True)
+    f.zeitleiste.schnittGewaehlt.emit(1)
+    _maus(z, "druck", z._x(1300), zl.SPUREN_Y + 5)
+    _maus(z, "los", z._x(1300), zl.SPUREN_Y + 5)
+    assert z.aktiver_schnitt is None and f.trimmen and not f.quelle_an
+    z.alles_zeigen()
+    abstand = max(1, round(6 / z.ppf))                # ≈ 6 Pixel
+    f.p.schneiden(1000 + abstand)
+    z.update()
+    xa, xb = z._x(1000), z._x(1000 + abstand)
+    assert z._schnitt_bei(xa - 1) == 1 and z._schnitt_bei(xb + 1) == 2
+    assert z._schnitt_bei(xa + (xb - xa) * 0.3) == 1 and z._schnitt_bei(xa + (xb - xa) * 0.7) == 2
+    assert z._schnitt_bei(xb + zl.GRIFF_B) is None
 
 
 def test_import_dialog_und_uebernahme(fenster, material, tmp_path):
@@ -625,6 +660,7 @@ def test_modi_esc_und_band(fenster):
     assert f.ausrichten and not f.trimmen
     f.trimmen_setzen(True)                            # T beendet A
     assert f.trimmen and not f.ausrichten and "SCHNITTE BEARBEITEN" in f.modusband.text()
+    f.zeitleiste.schnittGewaehlt.emit(1)
     assert f.zeitleiste.aktiver_schnitt is not None
     f.esc()                                           # 1. Schnittwahl aufheben
     assert f.trimmen and f.zeitleiste.aktiver_schnitt is None
@@ -1409,6 +1445,8 @@ def test_ein_monitor_spur_mosaik(fenster):
     assert not f.zeitleiste.wiedergabe_gewaehlt and f.zeitleiste.gewaehlt == 0
     assert not f.quelle_an
     f.trimmen_setzen(True)
+    assert not f.quelle_an                             # Aus | Ein erst, wenn ein Schnitt gewählt ist
+    f.zeitleiste.schnittGewaehlt.emit(1)
     assert f.quelle_an and f.quelle.sichtbar
     f.trimmen_setzen(False)
     assert not f.quelle_an and not f.quelle.sichtbar

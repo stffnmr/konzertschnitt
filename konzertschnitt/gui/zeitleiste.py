@@ -57,13 +57,11 @@ MASTER = 56
 MARKER = 22
 WIEDER_Y = LINEAL + GRIFF
 SPUREN_Y = WIEDER_Y + WIEDER + LUFT
-FANG = 6             # Pixel, in denen eine Schnittlinie greifbar ist
 RAND = 7             # Pixel, in denen ein Clip-Rand (Kürzen/Verlängern) greifbar ist
 RAST = 8             # Pixel, in denen ein Clip an 0, Abspielkopf oder Nachbarn einrastet
 GRIFF_B = 18         # Breite eines Anfassers
 PPF_MAX = 40.0       # stärkster Zoom: Pixel pro Bild
 LUFT_PX = 80         # so viel Platz (≈ 2 cm) bleibt hinter dem letzten Clip frei
-PPF_TRIM = 16.0      # Zoom beim Schnitte-Bearbeiten: einzelne Bilder sichtbar
 
 FARBEN = ["#e0604f", "#4fb06a", "#4f7fe0", "#d9a531", "#a35fd0", "#3fb7c2", "#d0609a", "#8a9a3a", "#c07040"]
 
@@ -157,7 +155,7 @@ class Zeitleiste(QWidget):
     spurGewaehlt = Signal(int, bool)         # (Kamera-Index, −1 = Wiedergabespur; Klick auf den Spurkopf)
     schnittKlick = Signal()                  # Klick im Schnittmodus
     schnittmarkeBewegt = Signal(int)         # Master-Frame der Schnittmarke
-    schnittGewaehlt = Signal(int)            # Index in projekt.schnitt (Anfasser angeklickt)
+    schnittGewaehlt = Signal(int)            # Index in projekt.schnitt (Anfasser angeklickt); −1 = keiner
     schnittBewegt = Signal(int)              # Schnitt wurde per Maus verschoben
     clipGewaehlt = Signal(object)            # Material ausrichten: Clip angeklickt
     clipVerschoben = Signal(object, int)     # (Teil, neuer Start in Frames)
@@ -545,7 +543,10 @@ class Zeitleiste(QWidget):
                 g.fillRect(QRectF(self._x(p.ende), LINEAL, (p.master_frames - p.ende) * self.ppf, unten - LINEAL),
                            QColor(0, 0, 0, 150))
 
-        # Schnitte: Linie durch alle Spuren, im Bearbeitungsmodus mit Anfasser
+        # Schnitte: Linie durch alle Spuren; beim Bearbeiten mit Dreiecks-Anfasser,
+        # der unter der Maus hell, der gewählte gelb und kräftig
+        ueber = self._schnitt_bei(self._maus.x()) if self.trimmen and self._maus is not None \
+            and self._maus.x() >= KOPF and not self._ziehen else None
         for idx, von, _, _ in abschnitte:
             if idx == 0 or not self._schnitt_sichtbar(idx):
                 continue
@@ -553,12 +554,14 @@ class Zeitleiste(QWidget):
             if not KOPF <= x <= b:
                 continue
             aktiv = self.trimmen and idx == self.aktiver_schnitt
-            g.setPen(QPen(QColor("#ffd200" if aktiv else "#e8e8e8"), 2 if aktiv else 1))
-            g.drawLine(QPointF(x, WIEDER_Y), QPointF(x, kam_unten))
+            hell = idx == ueber and not aktiv
+            g.setPen(QPen(QColor("#ffd200" if aktiv else "#ffffff" if hell else "#e8e8e8"), 3 if aktiv else 2 if hell else 1))
+            g.drawLine(QPointF(x, WIEDER_Y), QPointF(x, unten - MARKER if aktiv else kam_unten))
             if self.trimmen:
+                breit = GRIFF_B * (1.3 if aktiv or hell else 1.0) / 2
                 g.setPen(QPen(QColor("#000"), 1))
-                g.setBrush(QColor("#ffd200" if aktiv else "#bbbbbb"))
-                g.drawPolygon(QPolygonF([QPointF(x - GRIFF_B / 2, LINEAL + 1), QPointF(x + GRIFF_B / 2, LINEAL + 1),
+                g.setBrush(QColor("#ffd200" if aktiv else "#ffffff" if hell else "#9a9a9a"))
+                g.drawPolygon(QPolygonF([QPointF(x - breit, LINEAL + 1), QPointF(x + breit, LINEAL + 1),
                                          QPointF(x, WIEDER_Y - 1)]))
                 g.setBrush(Qt.NoBrush)
 
@@ -902,14 +905,20 @@ class Zeitleiste(QWidget):
 
     # ---------- Maus ----------
 
-    def _schnitt_bei(self, x, fang=FANG):
-        """Index des Schnitts nahe der Pixelspalte x (nur sichtbare)."""
+    def _schnitt_bei(self, x, fang=GRIFF_B / 2):
+        """Index des Schnitts nahe der Pixelspalte x (nur sichtbare). Der nächste
+        gewinnt; bei eng liegenden Schnitten greift jeder nur bis zur Mitte
+        zum Nachbarn, damit ein Klick nie den falschen erwischt."""
+        lagen = [(self._x(von), idx) for idx, von, _, _ in self._sichtbare_abschnitte()
+                 if idx and self._schnitt_sichtbar(idx)]
         beste = None
-        for idx, von, _, _ in self._sichtbare_abschnitte():
-            if idx == 0 or not self._schnitt_sichtbar(idx):
-                continue
-            d = abs(self._x(von) - x)
-            if d <= fang and (beste is None or d < beste[0]):
+        for j, (xs, idx) in enumerate(lagen):
+            grenze = fang
+            for k in (j - 1, j + 1):
+                if 0 <= k < len(lagen):
+                    grenze = min(grenze, abs(lagen[k][0] - xs) / 2)
+            d = abs(xs - x)
+            if d <= grenze and (beste is None or d < beste[0]):
                 beste = (d, idx)
         return beste[1] if beste else None
 
@@ -949,9 +958,13 @@ class Zeitleiste(QWidget):
                 if schluessel in self.entsperrt and self._clip_bei(art, i, self._frame(pos.x())) is not None:
                     self.setCursor(Qt.OpenHandCursor)
                     return
-        if pos is not None and self.trimmen and pos.x() >= KOPF and self._zeile(pos.y())[0] != "lineal" \
-                and self._schnitt_bei(pos.x(), GRIFF_B / 2 if self._zeile(pos.y())[0] == "griff" else FANG) is not None:
+        if self._ziehen and self._ziehen[0] == "schnitt":
             self.setCursor(Qt.SizeHorCursor)
+            return
+        if pos is not None and self.trimmen and pos.x() >= KOPF and self._zeile(pos.y())[0] != "lineal" \
+                and (s := self._schnitt_bei(pos.x())) is not None:
+            # gewählter Schnitt: ziehen; anderer: erst anklicken (wählen)
+            self.setCursor(Qt.SizeHorCursor if s == self.aktiver_schnitt else Qt.PointingHandCursor)
             return
         self.setCursor(Qt.ArrowCursor)
 
@@ -1205,12 +1218,18 @@ class Zeitleiste(QWidget):
         if e.modifiers() & Qt.ShiftModifier:
             self._ziehen = ("auswahl", frame)
             self.auswahl = (frame, frame)
-        elif self.trimmen and art != "lineal" and (
-                s := self._schnitt_bei(x, GRIFF_B / 2 if art == "griff" else FANG)) is not None:
-            self._ziehen = ("schnitt", s, x - self._x(self.p.schnitt[s].ab))   # Rückgängig-Punkt erst bei Bewegung
-            self._schnitt_gemerkt = False
-            self.aktiver_schnitt = s
-            self.schnittGewaehlt.emit(s)
+        elif self.trimmen and art != "lineal" and (s := self._schnitt_bei(x)) is not None:
+            if s == self.aktiver_schnitt:           # gewählter Schnitt: ziehen
+                self._ziehen = ("schnitt", s, x - self._x(self.p.schnitt[s].ab))   # Rückgängig erst bei Bewegung
+                self._schnitt_gemerkt = False
+            else:                                   # anderer Schnitt: nur wählen – nichts verrutscht
+                self.aktiver_schnitt = s
+                self.schnittGewaehlt.emit(s)
+                self._ziehen = ("nichts",)
+        elif self.trimmen and self.aktiver_schnitt is not None and art in ("kamera", "wiedergabe", "griff", "master"):
+            self.aktiver_schnitt = None             # Klick daneben: Schnitt abwählen (Modus bleibt)
+            self.schnittGewaehlt.emit(-1)
+            self._ziehen = ("nichts",)
         elif art in ("kamera", "wiedergabe"):
             # Klick in eine Spur: der Abspielkopf bleibt stehen (wie in Premiere/
             # Resolve/Kdenlive), gesetzt wird er nur im Zeitlineal. Welche Spur

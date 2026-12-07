@@ -87,7 +87,7 @@ Wiedergabespur (der fertige Schnitt, mit **V** in Videozeit) oder eine Kamera.
 Tab schaltet auf das Mosaik aller Kameras um; die laufende ist dort umrahmt, und
 ein Klick auf eine Kachel bedeutet „Kamera ab hier“. Welche Spur gezeigt wird,
 ändert nur ein Klick auf ihren Spurkopf (links); das schaltet auch vom Mosaik
-zurück auf Spur. Nur bei **T** (Schnitte bearbeiten) teilt sich der
+zurück auf Spur. Nur wenn bei **T** (Schnitte bearbeiten) ein Schnitt gewählt ist, teilt sich der
 Monitor in Aus | Ein. Ein Doppelklick ins Video öffnet das Vollbild; die
 Tastenkürzel gehen weiter, und Doppelklick oder Esc führt zurück.
 
@@ -98,7 +98,8 @@ Tastenkürzel gehen weiter, und Doppelklick oder Esc führt zurück.
 * *Klassisch:* beim Sichten Schnitte setzen (C am Abspielkopf oder Werkzeug Schneiden), dann
   die guten Clips per Ziehen/Doppelklick in die Wiedergabespur legen.
 
-Danach mit **T** (Schnitte bearbeiten) jeden Schnitt bildgenau nachziehen.
+Danach mit **T** (Schnitte bearbeiten) jeden Schnitt bildgenau nachziehen: Schnitt
+anklicken (Dreieck oder Linie), dann ziehen oder ←/→; Entf löscht ihn.
 
 Die vollständige, immer aktuelle Liste zeigt **F1** (aus den tatsächlichen
 Kürzeln erzeugt). Das Wichtigste:
@@ -121,7 +122,7 @@ Kürzeln erzeugt). Das Wichtigste:
 | Lupe (Z) | Klick = näher, Rechtsklick/Umschalt+Klick = weiter weg (an der Klickstelle), Ziehen = Bereich zeigen |
 | Lasso (R) | Rechteck ziehen markiert Clips (Umschalt: dazu), Klick = nur dieser Clip; markierte ziehen, ←/→, Entf |
 | Entf | gewählten Schnitt bzw. Schnitt genau am Abspielkopf entfernen |
-| **T** | Schnitte bearbeiten (Anfasser, ←/→, Leertaste = Schnitt ansehen) |
+| **T** | Schnitte bearbeiten: Klick auf einen Schnitt wählt ihn (Zoom bleibt), dann ziehen oder ←/→, Entf löscht, Leertaste = ansehen, Klick daneben = abwählen |
 | **A** | Werkzeug Schieben (Material ausrichten): nur hier und im Lasso lassen sich Clips bewegen (ziehen, ←/→, Ränder), Entf = zurück in den Korb, Rechtsklick: neu einmessen, teilen, … |
 | Clip-Rand ziehen (Doppelpfeil) | beim Ausrichten: Clip kürzen/verlängern – das Bild bleibt synchron, nicht über Dateiende oder Nachbarn |
 | S | beim Ausrichten: gewählten Clip am Abspielkopf teilen |

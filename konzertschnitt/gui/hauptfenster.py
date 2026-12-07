@@ -42,7 +42,7 @@ from .analyse import AnalyseDialog, ClipAnsicht
 from .aufgaben import Aufgabenverwaltung
 from .korb import Korb
 from .player import Player
-from .zeitleiste import PPF_TRIM, Zeitleiste, farbe, zeitcode
+from .zeitleiste import Zeitleiste, farbe, zeitcode
 
 ZUSTAND = ("schnitt", "auslassungen", "marker", "anfang", "ende", "kameras", "master",
            "ton_blende", "schwarz_blende", "anfang_schwarz", "ende_schwarz", "breite", "hoehe")
@@ -65,7 +65,6 @@ class Hauptfenster(QMainWindow):
         self.schnittmarke = None       # Werkzeug Schnitt: Master-Frame unter der Maus
         self._tasten = set()           # gerade gedrückte Strg/Umschalt/Alt
         self._halt_bei = None          # „Schnitt ansehen“: hier anhalten (Master-Frame)
-        self._zoom_vorher = None
         self._edl = None               # behaltene Bereiche, die die Player gerade als EDL spielen
         self.aufgaben = Aufgabenverwaltung(self)
         self._neu_laden = False        # Proxy fertig geworden, während abgespielt wurde
@@ -256,8 +255,12 @@ class Hauptfenster(QMainWindow):
             teile.append(("#5a5aa0", "LUPE – Klick = näher, Rechtsklick oder Umschalt+Klick = weiter weg, Ziehen = "
                           "genau diesen Bereich zeigen · Esc beendet"))
         if self.trimmen:
-            teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Anfasser ziehen, ←/→ verschiebt den gewählten Schnitt, "
-                          "↑/↓ anderer Schnitt, Leertaste = ansehen · Esc beendet"))
+            if self.zeitleiste.aktiver_schnitt is None:
+                teile.append(("#b08a00", "SCHNITTE BEARBEITEN – Schnitt anklicken (Dreieck oder Linie) oder ↑/↓ "
+                              "wählt ihn · Esc beendet"))
+            else:
+                teile.append(("#b08a00", "SCHNITT GEWÄHLT – ziehen oder ←/→ (Umschalt 5, Alt 1 s) verschiebt, "
+                              "Entf löscht, Leertaste = ansehen, Klick daneben = abwählen · Esc"))
         st = getattr(self, "_runde", None)
         if st:
             aktuell = st.get("aktuell")
@@ -333,7 +336,8 @@ class Hauptfenster(QMainWindow):
         self.a_endeh = a("Videoe&nde hier", lambda: self._grenze("ende"), ["Shift+End", "]"])
         self.a_einst = a("Projekt&einstellungen …", self.einstellungen_dialog)
         self.a_trim = a("Werkzeug: Schnitte &bearbeiten", lambda an: self.werkzeug_setzen("trimmen" if an else None),
-                        "T", "Schnitte bildgenau verschieben: Anfasser ziehen oder ←/→ (Monitor: Aus | Ein)")
+                        "T", "Schnitt anklicken (Dreieck oder Linie) = wählen; dann ziehen oder ←/→ (bildweise), "
+                             "Entf löscht – Monitor zeigt Aus | Ein")
         self.a_w_auswahl = a("Werkzeug: A&uswahl", lambda: self.werkzeug_setzen("auswahl"),
                              tip="Standard: Abspielkopf im Lineal, Clips hoch/nach Hause ziehen, Umschalt+Ziehen "
                                  "= Zeitbereich (auch Esc)")
@@ -620,6 +624,7 @@ class Hauptfenster(QMainWindow):
         self._edl = self.p.behaltene_bereiche() if self.vorschau else None
         namen = [k.name for k in self.p.kameras]
         liste, lavfi = proxy.schnittliste(self.p, self._edl)
+        self._geladen = (liste, lavfi, namen)
         for pl in self._player():
             if pl is self.quelle and not self.quelle_an:
                 continue
@@ -2193,7 +2198,7 @@ class Hauptfenster(QMainWindow):
     def _klick_position(self, frame):
         """Klick/Ziehen in der Zeitleiste (nicht auf einen Anfasser)."""
         if self.trimmen and self.zeitleiste.aktiver_schnitt is not None:
-            self.zeitleiste.aktiver_schnitt = None
+            self._schnitt_waehlen(None)
         self.springen(frame)
 
     def _zum_anfang(self):
@@ -2320,6 +2325,9 @@ class Hauptfenster(QMainWindow):
         self.quelle.setVisible(an)
         if not an:
             self.quelle.pause()
+        elif self.p and getattr(self, "_geladen", None):
+            liste, lavfi, namen = self._geladen      # dieselbe Schnittliste wie der Monitor
+            self.quelle.laden(liste, self.p.fps, namen, start=self._ziel(self.zeitleiste.position), lavfi=lavfi)
         elif self.p:
             self._proxy_laden()
 
@@ -2562,8 +2570,7 @@ class Hauptfenster(QMainWindow):
             z.auswahl = None
             z.update()
         elif self.trimmen and z.aktiver_schnitt is not None:
-            z.aktiver_schnitt = None
-            z.update()
+            self._schnitt_waehlen(None)
         elif self.ausrichten and z.markierte():
             z.clips_abwaehlen()
         elif self.werkzeug != "auswahl":
@@ -2610,21 +2617,13 @@ class Hauptfenster(QMainWindow):
         self._anhalten()
         z = self.zeitleiste
         self.trimmen = z.trimmen = an
-        self._aus_monitor(an)
-        if an:
-            self._zoom_vorher = z.ppf
-            s = self._naechster_schnitt(z.position)
-            ziel = self.p.schnitt[s].ab if s else z.position
-            z.zentrieren(ziel, max(z.ppf, PPF_TRIM))
-            if s:
-                self._schnitt_waehlen(s)
-            else:
-                self.statusBar().showMessage("Noch keine Schnitte – mit C oder dem Werkzeug Schneiden (B) setzen", 4000)
-        else:
-            z.aktiver_schnitt = None
-            if self._zoom_vorher:
-                z.zoom_setzen(self._zoom_vorher, z.position)
+        z.aktiver_schnitt = None                    # Zoom und Lage bleiben – gewählt wird per Klick
+        self._aus_monitor(False)
+        if an and len(self.p.schnitt) < 2:
+            self.statusBar().showMessage("Noch keine Schnitte – mit C oder dem Werkzeug Schneiden (B) setzen", 4000)
+        if not an:
             self.springen(z.position)
+        z.maus_aktualisieren()
         z.update()
         self._modus_anzeigen()
 
@@ -2640,13 +2639,26 @@ class Hauptfenster(QMainWindow):
         return min(kandidaten, key=lambda i: abs(self.p.schnitt[i].ab - frame), default=None)
 
     def _schnitt_waehlen(self, i):
+        """Schnitt wählen (Klick auf den Anfasser, ↑/↓): Abspielkopf auf den
+        Schnitt, Monitor geteilt in Aus | Ein. −1/None = abwählen."""
         if not self.trimmen:
             return
         self._anhalten()
-        self.zeitleiste.aktiver_schnitt = i
+        z = self.zeitleiste
+        if i is None or i < 0:
+            z.aktiver_schnitt = None
+            self._aus_monitor(False)
+            self._ansicht(z.position, erzwingen=True)
+            z.update()
+            self._modus_anzeigen()
+            return
+        z.aktiver_schnitt = i
+        self._aus_monitor(True)
         ab = self.p.schnitt[i].ab
         self.springen(ab)
-        self.zeitleiste.zeigen(ab)
+        z.zeigen(ab)
+        z.update()
+        self._modus_anzeigen()
 
     def _schnitt_bewegt(self, i):
         self.springen(self.p.schnitt[i].ab)
@@ -2806,11 +2818,8 @@ class Hauptfenster(QMainWindow):
         if s is not None:
             self._merken(f"Schnitt bei {zeitcode(self.p.schnitt[s].ab, self._fps())} entfernt")
             self.p.schnitt_loeschen(s)
-            self.zeitleiste.aktiver_schnitt = None
             self._geaendert()
-            nachbar = self._naechster_schnitt(self.zeitleiste.position)
-            if nachbar:
-                self._schnitt_waehlen(nachbar)
+            self._schnitt_waehlen(None)               # danach ist nichts gewählt – kein Rätselraten
             return
         f = self.zeitleiste.position
         i = self.p.schnitt_bei(f)
@@ -3057,7 +3066,7 @@ markierte ziehen oder ←/→</td></tr>
 <tr><td>Klick auf einen Spurkopf (auch Wiedergabe)</td><td>der Monitor zeigt diese Spur (schaltet vom Mosaik auf Spur); Tab = Spur ↔ Mosaik</td></tr>
 <tr><td>Doppelklick ins Video</td><td>Video im Vollbild (Tastenkürzel gehen weiter); Doppelklick oder Esc zurück</td></tr>
 <tr><td>Umschalt+Ziehen</td><td>Bereich markieren (dann X auslassen)</td></tr>
-<tr><td>Schnitte bearbeiten: Anfasser ziehen/anklicken</td><td>Schnitt bildgenau verschieben</td></tr>
+<tr><td>Schnitte bearbeiten (T): Schnitt anklicken</td><td>wählt ihn (gelb, Monitor Aus | Ein); dann ziehen oder ←/→, Entf löscht, Klick daneben wählt ab</td></tr>
 <tr><td>Schieben = Material ausrichten (A)</td><td>Clips ziehen, Ränder ziehen, aus dem Korb ablegen; Rechtsklick: neu einmessen, teilen …</td></tr>
 <tr><td>Rechtsklick</td><td>Kontextmenü (Auslassung, Schwarzblende, Lied-Marker umbenennen/verschieben/löschen)</td></tr>
 <tr><td>Doppelklick auf Lied-Marker</td><td>umbenennen</td></tr>
