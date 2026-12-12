@@ -42,10 +42,27 @@ def _ordner(projekt):
 
 
 def clip_pfad(projekt, datei):
+    """Proxy einer Datei. Der Schlüssel nutzt den Pfad relativ zum Projekt –
+    so bleibt der Cache gültig, wenn der Projektordner umzieht (andere
+    Platte, anderer Rechner). Proxies mit altem Schlüssel (absoluter Pfad)
+    werden einmal umbenannt statt neu gerechnet."""
     pfad = projekt.datei(datei)
     groesse = pfad.stat().st_size if pfad.exists() else 0
-    schluessel = hashlib.sha1(f"{pfad}|{groesse}|{projekt.fps}".encode()).hexdigest()[:16]
-    return _ordner(projekt) / f"{pfad.stem[:40]}_{schluessel}.mp4"
+    try:
+        name = pfad.relative_to(projekt.basis.resolve()).as_posix()
+    except ValueError:
+        name = str(pfad)                        # Datei außerhalb des Projektordners
+    ordner = _ordner(projekt)
+    ziel = ordner / f"{pfad.stem[:40]}_{_schluessel(name, groesse, projekt.fps)}.mp4"
+    if not ziel.exists():
+        alt = ordner / f"{pfad.stem[:40]}_{_schluessel(pfad, groesse, projekt.fps)}.mp4"
+        if alt.exists():
+            alt.rename(ziel)
+    return ziel
+
+
+def _schluessel(name, groesse, fps):
+    return hashlib.sha1(f"{name}|{groesse}|{fps}".encode()).hexdigest()[:16]
 
 
 def dateien(projekt):

@@ -75,6 +75,24 @@ weitergeht, wo die vorige Datei endet.
 **Im Terminal:** `ks neu`, `ks hinzufuegen` (in den Korb), `ks sync` (= alles
 automatisch einfügen), `ks kdenlive`, `ks render`, `ks pruefen`, `ks proxy`.
 
+## Von einer externen Platte starten (anderer Rechner)
+
+Code und Projekt dürfen auf einer USB-Platte liegen: Alle Pfade im Projekt
+sind relativ zur Projektdatei, und der Vorschau-Cache (`<projekt>.cache/`)
+bleibt gültig, egal wo die Platte eingehängt ist. Gestartet wird mit
+
+```
+/media/…/konzertschnitt/starten.sh "/media/…/Projekt/projekt.json"
+```
+
+Das Skript prüft die Systempakete (libmpv, ffmpeg, libxcb-cursor0,
+python3-venv) und richtet beim ersten Start auf dem jeweiligen Rechner eine
+Python-Umgebung unter `~/.cache/konzertschnitt-venv` ein. Eine venv auf der
+Platte selbst ginge nicht, weil sie an Einhängepfad und Python-Version des
+Rechners hängt. Tempo: Beim Abspielen werden nur die kleinen Proxies gelesen,
+dafür reicht jede USB-3-Platte; die Originale braucht nur Sync, Analyse und
+Rendern.
+
 ## Bedienung (F1 im Programm)
 
 **Wiedergabespur:** Über den Kameraspuren liegt die Wiedergabespur. Nur was dort

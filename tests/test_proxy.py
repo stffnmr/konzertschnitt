@@ -96,3 +96,27 @@ def test_schnittvorschau_bereiche(projekt):
     zeiten = (100, 1499, 1500, 2150, 2250)          # Zeit im fertigen Video
     _pruefen(projekt, _bilder(edl, lavfi, zeiten, float(projekt.fps)), projekt.ausgabe_zu_master)
 
+
+
+def test_proxy_cache_ueberlebt_umzug(tmp_path):
+    """Projektordner zieht um (andere Platte): der Proxy wird wiedergefunden, nicht neu gerechnet."""
+    import shutil
+    from fractions import Fraction
+    from konzertschnitt import proxy
+    from konzertschnitt.projekt import Master, Projekt
+    a = tmp_path / "a"
+    (a / "Material").mkdir(parents=True)
+    (a / "Material" / "cam.mp4").write_bytes(b"x" * 100)
+    p = Projekt(fps=Fraction(25), breite=320, hoehe=180, master=Master(datei="ton.wav", dauer=1.0))
+    p.pfad = a / "projekt.json"
+    # alter Schlüssel (absoluter Pfad) wird einmal umbenannt
+    alt = proxy._ordner(p) / f"cam_{proxy._schluessel(p.datei('Material/cam.mp4'), 100, p.fps)}.mp4"
+    alt.write_bytes(b"proxy")
+    neu = proxy.clip_pfad(p, "Material/cam.mp4")
+    assert neu.exists() and not alt.exists() and neu.read_bytes() == b"proxy"
+    # Umzug: gleicher Schlüssel am neuen Ort
+    b = tmp_path / "platte" / "b"
+    shutil.copytree(a, b)
+    p.pfad = b / "projekt.json"
+    assert proxy.clip_pfad(p, "Material/cam.mp4").name == neu.name
+    assert proxy.clip_pfad(p, "Material/cam.mp4").exists()
